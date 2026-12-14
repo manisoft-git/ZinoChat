@@ -1,0 +1,6 @@
+{
+  "name": "Elzino",
+  "description": "End-to-end encrypted real-time messenger with media sharing, powered by Mani$oft.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

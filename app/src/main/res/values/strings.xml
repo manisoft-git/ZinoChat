@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">Elzino</string>
+    <string name="brand_powered_by">Powered by Mani$oft</string>
+    <string name="brand_tagline">Private real-time messaging crafted for Elo Zino</string>
+    <string name="action_sign_in_google">Sign in with Google</string>
+    <string name="action_sign_out">Sign out</string>
+    <string name="nav_chats">Chats</string>
+    <string name="nav_updates">Updates</string>
+    <string name="nav_calls">Calls</string>
+    <string name="nav_settings">Settings</string>
+    <string name="cd_app_hero">Elzino encrypted messaging illustration</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_verify_encryption">Verify end-to-end encryption safety number</string>
+    <string name="cd_attach_photo">Attach encrypted photo from gallery</string>
+    <string name="cd_attach_file">Attach encrypted document</string>
+    <string name="cd_take_photo">Capture encrypted photo with camera</string>
+    <string name="cd_record_voice">Record encrypted voice note</string>
+    <string name="cd_stop_voice">Stop and send voice note</string>
+    <string name="cd_voice_call">Start voice call</string>
+    <string name="cd_video_call">Start video call</string>
+    <string name="cd_send_message">Send encrypted message</string>
+    <string name="cd_new_chat">Start a new chat or group</string>
+    <string name="cd_close_viewer">Close viewer</string>
+    <string name="hint_message_input">Message (E2EE)…</string>
+    <string name="hint_search_chats">Search chats, groups, or handles…</string>
+    <string name="offline_banner_text">Offline mode • Messages queue encrypted &amp; sync on reconnect</string>
+    <string name="e2ee_banner_text">End-to-end encrypted with ECDH P-256 &amp; AES-256-GCM • Tap to verify</string>
+</resources>
