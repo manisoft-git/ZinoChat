@@ -2,7 +2,9 @@ package com.example.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,8 +57,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -68,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.UserAccount
+import com.example.ui.theme.LocalElzinoColors
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,6 +86,7 @@ fun AuthScreen(
     onContinueWithGoogle: suspend (email: String, displayName: String) -> Result<String>,
 ) {
     val scope = rememberCoroutineScope()
+    val elzinoColors = LocalElzinoColors.current
 
     // 0 = Sign in, 1 = Sign up
     var mode by remember { mutableIntStateOf(if (savedAccounts.isEmpty()) 1 else 0) }
@@ -93,7 +101,15 @@ fun AuthScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (elzinoColors.isDark) 0.35f else 0.55f),
+                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.background,
+                    )
+                )
+            )
     ) {
         Column(
             modifier = Modifier
@@ -101,7 +117,7 @@ fun AuthScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -109,34 +125,79 @@ fun AuthScreen(
                 modifier = Modifier.widthIn(max = 460.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Spacer(Modifier.height(24.dp))
-
-                // Clean WhatsApp-inspired emblem
+                // Luxury Pink Satin Hero Banner + Overlapping Emblem
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .height(188.dp),
+                    contentAlignment = Alignment.BottomCenter,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.ChatBubble,
-                        contentDescription = stringResource(R.string.app_name),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(34.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(156.dp)
+                            .align(Alignment.TopCenter)
+                            .shadow(10.dp, RoundedCornerShape(28.dp), spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                            .clip(RoundedCornerShape(28.dp))
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_elzino_pink_hero_1797326447842),
+                            contentDescription = stringResource(R.string.cd_app_hero),
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.Transparent,
+                                            MaterialTheme.colorScheme.background.copy(alpha = 0.52f),
+                                        )
+                                    )
+                                )
+                        )
+                    }
+
+                    // Pearl-ringed glossy Elzino Icon Emblem
+                    Box(
+                        modifier = Modifier
+                            .size(74.dp)
+                            .shadow(12.dp, CircleShape, spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(
+                                width = 2.5.dp,
+                                brush = Brush.linearGradient(
+                                    listOf(elzinoColors.pinkGradientStart, elzinoColors.goldBadge, elzinoColors.pinkGradientEnd)
+                                ),
+                                shape = CircleShape,
+                            )
+                            .padding(3.dp)
+                            .clip(CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_elzino_pink_icon_1797326448572),
+                            contentDescription = stringResource(R.string.app_name),
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
                 }
 
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(14.dp))
 
                 Text(
                     text = "Welcome to ${stringResource(R.string.app_name)}",
                     style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center,
                 )
 
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
 
                 Text(
                     text = "Simple, reliable, private messaging.",
@@ -145,7 +206,7 @@ fun AuthScreen(
                     textAlign = TextAlign.Center,
                 )
 
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(22.dp))
 
                 // Saved Google accounts on this device (quick switcher)
                 if (savedAccounts.isNotEmpty()) {
@@ -351,16 +412,17 @@ fun AuthScreen(
                     }
                 }
 
-                Button(
+                Surface(
                     onClick = {
+                        if (isLoading) return@Surface
                         val trimmedEmail = email.trim()
                         if (trimmedEmail.isBlank()) {
                             errorMessage = "Please enter your Gmail address."
-                            return@Button
+                            return@Surface
                         }
                         if (password.length < 6) {
                             errorMessage = "Password must be at least 6 characters."
-                            return@Button
+                            return@Surface
                         }
                         errorMessage = null
                         isLoading = true
@@ -377,28 +439,38 @@ fun AuthScreen(
                         }
                     },
                     enabled = !isLoading,
+                    shape = RoundedCornerShape(26.dp),
+                    color = Color.Transparent,
+                    shadowElevation = 6.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
                         .testTag("auth_submit_button"),
-                    shape = RoundedCornerShape(26.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    )
                 ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            strokeWidth = 2.5.dp,
-                        )
-                    } else {
-                        Text(
-                            text = if (mode == 1) "Create account" else "Sign in",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd)
+                                )
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = Color.White,
+                                strokeWidth = 2.5.dp,
+                            )
+                        } else {
+                            Text(
+                                text = if (mode == 1) "Create account" else "Sign in",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                        }
                     }
                 }
             }

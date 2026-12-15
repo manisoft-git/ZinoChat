@@ -2,56 +2,61 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Elzino Brand Palette — Midnight Emerald & Obsidian Vault (Powered by Mani$oft)
-val EmeraldPrimary = Color(0xFF00C288)
-val EmeraldBright = Color(0xFF2EE6A6)
-val EmeraldDeep = Color(0xFF007A57)
-val EmeraldContainerDark = Color(0xFF063A2C)
-val EmeraldContainerLight = Color(0xFFCFF7E8)
+// Elzino Signature Pink Palette — Rose Silk, Satin Blush & Rose-Gold
+val RosePrimary = Color(0xFFE91E78)        // Rich vibrant rose-pink (Light primary)
+val RoseLuminous = Color(0xFFFF5BA3)       // Glowing blossom pink (Dark primary)
+val RosePetalBright = Color(0xFFFF8BC2)    // Soft luminous pink highlight
+val RoseMagentaDeep = Color(0xFFC2185B)    // Deep velvet magenta accent
+val RoseContainerLight = Color(0xFFFFD9EA) // Airy cotton-candy blush container
+val RoseContainerDark = Color(0xFF5A1238)  // Velvet berry container
 
-val GoldAccent = Color(0xFFF5B942)
-val GoldContainerDark = Color(0xFF3A2C0A)
-val GoldContainerLight = Color(0xFFFFF1CE)
+val RoseGoldAccent = Color(0xFFE8A490)     // Champagne rose-gold
+val RoseGoldDark = Color(0xFF42222B)       // Warm rose-gold dark container
+val RoseGoldLight = Color(0xFFFFECE6)      // Soft champagne blush container
 
-val CyanPulse = Color(0xFF38D9E8)
+val OrchidGlow = Color(0xFFCE7BFF)         // Soft lilac-orchid sparkle accent
+val PeachBlush = Color(0xFFFF85A2)         // Satin pink gradient start
+val BerryGradientEnd = Color(0xFFE11D74)   // Satin pink gradient end
 
-// Dark Surfaces (Obsidian Slate)
-val ObsidianBg = Color(0xFF081116)
-val ObsidianSurface = Color(0xFF0E1A21)
-val ObsidianSurfaceElevated = Color(0xFF15252E)
-val ObsidianSurfaceHighest = Color(0xFF1D313D)
-val ObsidianOutline = Color(0xFF27404E)
+// Dark Surfaces — Velvet Berry & Plum Noir
+val VelvetBg = Color(0xFF140912)
+val VelvetSurface = Color(0xFF1E0F1B)
+val VelvetSurfaceElevated = Color(0xFF2B1627)
+val VelvetSurfaceHighest = Color(0xFF381E33)
+val VelvetOutline = Color(0xFF4F2B47)
 
-val InkLight = Color(0xFFEAF4F1)
-val InkLightMuted = Color(0xFF96B0A9)
+val InkLight = Color(0xFFFFF1F7)
+val InkLightMuted = Color(0xFFC99EB4)
 
-// Light Surfaces (Crisp Alabaster & Mint)
-val AlabasterBg = Color(0xFFF4F8F6)
-val AlabasterSurface = Color(0xFFFFFFFF)
-val AlabasterSurfaceElevated = Color(0xFFEAF2EE)
-val AlabasterOutline = Color(0xFFC8DBD3)
+// Light Surfaces — Pearl Cream & Soft Blush Silk
+val PearlBlushBg = Color(0xFFFFF6FA)
+val PearlSurface = Color(0xFFFFFFFF)
+val PearlSurfaceElevated = Color(0xFFFFEAF3)
+val PearlOutline = Color(0xFFF3C6DB)
 
-val InkDark = Color(0xFF0D1E1A)
-val InkDarkMuted = Color(0xFF4F6B64)
+val InkDark = Color(0xFF2B0E1D)
+val InkDarkMuted = Color(0xFF7D5368)
 
-// Semantic Chat & Status Tokens
-val OutgoingBubbleDark = Color(0xFF084C3C)
-val IncomingBubbleDark = Color(0xFF162630)
-val OutgoingBubbleLight = Color(0xFFCFF5E6)
+// Semantic Chat Bubble Tokens
+val OutgoingBubbleDark = Color(0xFFA31D5E)
+val OutgoingBubbleDarkEnd = Color(0xFFD62B7E)
+val IncomingBubbleDark = Color(0xFF291525)
+val OutgoingBubbleLight = Color(0xFFFF4D94)
+val OutgoingBubbleLightEnd = Color(0xFFE61B72)
 val IncomingBubbleLight = Color(0xFFFFFFFF)
 
-val ErrorRed = Color(0xFFFF6B6B)
-val ErrorContainerDark = Color(0xFF4A151B)
+val ErrorRed = Color(0xFFFF5C77)
+val ErrorContainerDark = Color(0xFF521222)
 val OfflineAmber = Color(0xFFF59E0B)
 
-// Avatar Monogram Palette (8 curated vibrant shades)
+// Curated Feminine Avatar Monogram Palette (8 vibrant chic shades)
 val AvatarPalette = listOf(
-    Color(0xFF00A878),
-    Color(0xFF1E88E5),
-    Color(0xFFE6A100),
-    Color(0xFF8E44AD),
-    Color(0xFFE05263),
-    Color(0xFF0097A7),
-    Color(0xFFEF6C00),
-    Color(0xFF43A047),
+    Color(0xFFEC2B82), // Hot Rose
+    Color(0xFFB565D9), // Soft Orchid
+    Color(0xFFFF6F91), // Flamingo Pink
+    Color(0xFFDF879C), // Dusty Rose
+    Color(0xFFFF8A65), // Coral Peach
+    Color(0xFF9C4DCC), // Amethyst Berry
+    Color(0xFFF06292), // Blossom Pink
+    Color(0xFFD81B60), // Ruby Rose
 )

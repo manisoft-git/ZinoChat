@@ -22,7 +22,7 @@ class MainActivity : ComponentActivity() {
             ),
         )
         setContent {
-            ElzinoTheme(darkTheme = true) {
+            ElzinoTheme {
                 ElzinoRoot()
             }
         }

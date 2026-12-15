@@ -2,6 +2,8 @@ package com.example.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -52,8 +54,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,9 +99,14 @@ fun ChatsListPane(
             ) {
                 Text(
                     text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.headlineMedium.merge(
+                        TextStyle(
+                            brush = Brush.horizontalGradient(
+                                listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd)
+                            ),
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    ),
                 )
                 IconButton(
                     onClick = onOpenStarred,
@@ -104,7 +115,7 @@ fun ChatsListPane(
                     Icon(
                         imageVector = Icons.Filled.Star,
                         contentDescription = "Starred messages ($starredCount)",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = elzinoColors.goldBadge,
                     )
                 }
             }
@@ -249,19 +260,27 @@ fun ChatsListPane(
             }
         }
 
-        FloatingActionButton(
-            onClick = onNewChatClick,
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)
+                .size(58.dp)
+                .shadow(10.dp, RoundedCornerShape(20.dp), spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd)
+                    )
+                )
+                .clickable(onClick = onNewChatClick)
                 .testTag("new_chat_fab"),
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            shape = RoundedCornerShape(18.dp),
+            contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = Icons.Filled.Edit,
                 contentDescription = stringResource(R.string.cd_new_chat),
+                tint = Color.White,
+                modifier = Modifier.size(24.dp),
             )
         }
     }

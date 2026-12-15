@@ -70,10 +70,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.draw.shadow
 import com.example.data.DirectoryProfile
 import com.example.data.StatusUpdate
 import com.example.data.UiState
 import com.example.ui.theme.AvatarPalette
+import com.example.ui.theme.LocalElzinoColors
 import kotlinx.coroutines.delay
 
 @Composable
@@ -88,6 +90,7 @@ fun UpdatesScreen(
     onDeleteStatus: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val elzinoColors = LocalElzinoColors.current
     var showTextComposer by remember { mutableStateOf(false) }
     var pendingImageUri by remember { mutableStateOf<Uri?>(null) }
     var viewingStatus by remember { mutableStateOf<StatusUpdate?>(null) }
@@ -162,15 +165,31 @@ fun UpdatesScreen(
                                     Box {
                                         Box(
                                             modifier = Modifier
-                                                .size(54.dp)
+                                                .size(56.dp)
                                                 .clip(CircleShape)
-                                                .border(
-                                                    width = 2.5.dp,
-                                                    color = if (myStatuses.isNotEmpty()) MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.outline,
-                                                    shape = CircleShape,
+                                                .then(
+                                                    if (myStatuses.isNotEmpty()) {
+                                                        Modifier.border(
+                                                            width = 2.8.dp,
+                                                            brush = Brush.sweepGradient(
+                                                                listOf(
+                                                                    elzinoColors.storyRingStart,
+                                                                    elzinoColors.storyRingMid,
+                                                                    elzinoColors.storyRingEnd,
+                                                                    elzinoColors.storyRingStart,
+                                                                )
+                                                            ),
+                                                            shape = CircleShape,
+                                                        )
+                                                    } else {
+                                                        Modifier.border(
+                                                            width = 2.dp,
+                                                            color = MaterialTheme.colorScheme.outline,
+                                                            shape = CircleShape,
+                                                        )
+                                                    }
                                                 )
-                                                .padding(3.dp),
+                                                .padding(3.5.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             MonogramAvatar(
@@ -293,25 +312,32 @@ fun UpdatesScreen(
             ) {
                 Icon(Icons.Filled.Edit, contentDescription = "Post text status")
             }
-            FloatingActionButton(
-                onClick = {
-                    statusPhotoPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .shadow(10.dp, RoundedCornerShape(20.dp), spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd)
+                        )
                     )
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.testTag("new_photo_status_fab"),
+                    .clickable {
+                        statusPhotoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
+                    .testTag("new_photo_status_fab"),
+                contentAlignment = Alignment.Center,
             ) {
                 if (isUploading) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(22.dp),
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = Color.White,
                         strokeWidth = 2.dp,
                     )
                 } else {
-                    Icon(Icons.Filled.PhotoCamera, contentDescription = "Post photo status")
+                    Icon(Icons.Filled.PhotoCamera, contentDescription = "Post photo status", tint = Color.White)
                 }
             }
         }
@@ -381,6 +407,7 @@ private fun StatusRow(
     viewed: Boolean,
     onClick: () -> Unit,
 ) {
+    val elzinoColors = LocalElzinoColors.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -395,14 +422,31 @@ private fun StatusRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(54.dp)
+                    .size(56.dp)
                     .clip(CircleShape)
-                    .border(
-                        width = 2.5.dp,
-                        color = if (!viewed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                        shape = CircleShape,
+                    .then(
+                        if (!viewed) {
+                            Modifier.border(
+                                width = 2.8.dp,
+                                brush = Brush.sweepGradient(
+                                    listOf(
+                                        elzinoColors.storyRingStart,
+                                        elzinoColors.storyRingMid,
+                                        elzinoColors.storyRingEnd,
+                                        elzinoColors.storyRingStart,
+                                    )
+                                ),
+                                shape = CircleShape,
+                            )
+                        } else {
+                            Modifier.border(
+                                width = 2.dp,
+                                color = MaterialTheme.colorScheme.outline,
+                                shape = CircleShape,
+                            )
+                        }
                     )
-                    .padding(3.dp),
+                    .padding(3.5.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 MonogramAvatar(

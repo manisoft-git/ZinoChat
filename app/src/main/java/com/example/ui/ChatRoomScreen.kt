@@ -93,13 +93,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -240,9 +241,6 @@ fun ChatRoomScreen(
             onMarkVisibleRead(messagesList)
         }
     }
-
-    val patternDotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.055f)
-    val patternAccentColor = elzinoColors.goldBadge.copy(alpha = 0.04f)
 
     Column(
         modifier = modifier
@@ -409,30 +407,27 @@ fun ChatRoomScreen(
             OfflineStatusBanner()
         }
 
-        // Messages Feed with cryptographic dot-grid backdrop
+        // Messages Feed over bespoke blush silk & cherry-blossom wallpaper
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .drawBehind {
-                    val step = 36.dp.toPx()
-                    var y = step / 2f
-                    var row = 0
-                    while (y < size.height) {
-                        var x = if (row % 2 == 0) step / 2f else step
-                        while (x < size.width) {
-                            drawCircle(
-                                color = if ((row + x.toInt()) % 5 == 0) patternAccentColor else patternDotColor,
-                                radius = 2.dp.toPx(),
-                                center = Offset(x, y)
-                            )
-                            x += step
-                        }
-                        y += step
-                        row++
-                    }
-                }
         ) {
+            Image(
+                painter = painterResource(id = R.drawable.img_elzino_chat_wallpaper_1797326448918),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                alpha = if (elzinoColors.isDark) 0.22f else 0.72f,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (elzinoColors.isDark) MaterialTheme.colorScheme.background.copy(alpha = 0.72f)
+                        else MaterialTheme.colorScheme.background.copy(alpha = 0.28f)
+                    )
+            )
             when (messagesState) {
                 is UiState.Loading -> {
                     CircularProgressIndicator(
@@ -753,7 +748,7 @@ fun ChatRoomScreen(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Encrypted Document") },
+                                text = { Text("Document") },
                                 leadingIcon = { Icon(Icons.Filled.InsertDriveFile, contentDescription = null, tint = elzinoColors.goldBadge) },
                                 onClick = {
                                     showAttachMenu = false
@@ -780,19 +775,19 @@ fun ChatRoomScreen(
                             Text(
                                 text = when {
                                     editingTarget != null -> "Edit message…"
-                                    pendingPhotoUri != null || pendingCameraBitmap != null -> "Add encrypted caption…"
+                                    pendingPhotoUri != null || pendingCameraBitmap != null -> "Add a caption…"
                                     else -> stringResource(R.string.hint_message_input)
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         },
                         maxLines = 4,
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(24.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                             focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                             unfocusedBorderColor = Color.Transparent,
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
                         )
                     )
 
@@ -803,10 +798,18 @@ fun ChatRoomScreen(
 
                     if (hasContentToSend || isEditing) {
                         val canSend = !isSendingMedia && (messageDraft.isNotBlank() || pendingPhotoUri != null || pendingCameraBitmap != null)
-                        Surface(
+                        Box(
                             modifier = Modifier
                                 .size(48.dp)
+                                .shadow(if (canSend) 6.dp else 0.dp, CircleShape, spotColor = MaterialTheme.colorScheme.primary)
                                 .clip(CircleShape)
+                                .background(
+                                    if (canSend) {
+                                        Brush.linearGradient(listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd))
+                                    } else {
+                                        Brush.linearGradient(listOf(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surfaceVariant))
+                                    }
+                                )
                                 .clickable(enabled = canSend) {
                                     val editMsg = editingTarget
                                     val uri = pendingPhotoUri
@@ -839,25 +842,25 @@ fun ChatRoomScreen(
                                     }
                                 }
                                 .testTag("send_message_button"),
-                            shape = CircleShape,
-                            color = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isEditing) Icons.Filled.Check else Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = stringResource(R.string.cd_send_message),
-                                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
+                            Icon(
+                                imageVector = if (isEditing) Icons.Filled.Check else Icons.AutoMirrored.Filled.Send,
+                                contentDescription = stringResource(R.string.cd_send_message),
+                                tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     } else {
                         // Microphone button for Voice Notes
-                        Surface(
+                        Box(
                             modifier = Modifier
                                 .size(48.dp)
+                                .shadow(6.dp, CircleShape, spotColor = MaterialTheme.colorScheme.primary)
                                 .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd))
+                                )
                                 .clickable(enabled = !isSendingMedia) {
                                     val hasPermission = ContextCompat.checkSelfPermission(
                                         context,
@@ -870,17 +873,14 @@ fun ChatRoomScreen(
                                     }
                                 }
                                 .testTag("record_voice_button"),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.Mic,
-                                    contentDescription = stringResource(R.string.cd_record_voice),
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Filled.Mic,
+                                contentDescription = stringResource(R.string.cd_record_voice),
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
                         }
                     }
                 }
@@ -1162,13 +1162,14 @@ private fun MessageBubble(
     onLongPress: () -> Unit,
 ) {
     val elzinoColors = LocalElzinoColors.current
-    val bubbleColor = if (isOutgoing) elzinoColors.outgoingBubble else elzinoColors.incomingBubble
     val bubbleShape = RoundedCornerShape(
-        topStart = 18.dp,
-        topEnd = 18.dp,
-        bottomStart = if (isOutgoing) 18.dp else 4.dp,
-        bottomEnd = if (isOutgoing) 4.dp else 18.dp,
+        topStart = 20.dp,
+        topEnd = 20.dp,
+        bottomStart = if (isOutgoing) 20.dp else 5.dp,
+        bottomEnd = if (isOutgoing) 5.dp else 20.dp,
     )
+    val primaryBubbleTextColor = if (isOutgoing) Color.White else MaterialTheme.colorScheme.onSurface
+    val secondaryBubbleTextColor = if (isOutgoing) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1177,6 +1178,12 @@ private fun MessageBubble(
         Surface(
             modifier = Modifier
                 .widthIn(max = 310.dp)
+                .shadow(
+                    elevation = if (isOutgoing) 4.dp else 2.dp,
+                    shape = bubbleShape,
+                    spotColor = if (isOutgoing) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    else Color.Black.copy(alpha = 0.08f),
+                )
                 .clip(bubbleShape)
                 .combinedClickable(
                     onClick = {
@@ -1191,10 +1198,24 @@ private fun MessageBubble(
                     onLongClick = onLongPress,
                 ),
             shape = bubbleShape,
-            color = bubbleColor,
+            color = if (isOutgoing) Color.Transparent else elzinoColors.incomingBubble,
             border = if (!isOutgoing) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Column(
+                modifier = Modifier
+                    .then(
+                        if (isOutgoing) {
+                            Modifier.background(
+                                Brush.linearGradient(
+                                    listOf(elzinoColors.outgoingBubble, elzinoColors.outgoingBubbleEnd)
+                                )
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = 13.dp, vertical = 9.dp)
+            ) {
                 // Sender label inside group chats
                 if (isGroup && !isOutgoing && !message.deleted) {
                     Text(
@@ -1215,14 +1236,14 @@ private fun MessageBubble(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Forward,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = secondaryBubbleTextColor,
                             modifier = Modifier.size(13.dp),
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = "Forwarded",
                             style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = secondaryBubbleTextColor,
                         )
                     }
                 }
@@ -1230,8 +1251,9 @@ private fun MessageBubble(
                 // Quoted Reply block
                 if (!message.deleted && !message.replyToSender.isNullOrBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.background.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isOutgoing) Color.White.copy(alpha = 0.18f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 6.dp),
@@ -1242,22 +1264,22 @@ private fun MessageBubble(
                                     .width(3.dp)
                                     .height(28.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(elzinoColors.goldBadge)
+                                    .background(if (isOutgoing) Color.White else MaterialTheme.colorScheme.primary)
                             )
                             Spacer(Modifier.width(8.dp))
                             Column {
                                 Text(
                                     text = message.replyToSender,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = elzinoColors.goldBadge,
+                                    color = if (isOutgoing) Color.White else MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = message.replyToSnippet.orEmpty().ifBlank { "Encrypted message" },
+                                    text = message.replyToSnippet.orEmpty().ifBlank { "Message" },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = secondaryBubbleTextColor,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1283,11 +1305,11 @@ private fun MessageBubble(
                                     }
                                     Image(
                                         bitmap = bitmap.asImageBitmap(),
-                                        contentDescription = message.plaintext.ifBlank { "Encrypted photo" },
+                                        contentDescription = message.plaintext.ifBlank { "Photo" },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .aspectRatio(ratio)
-                                            .clip(RoundedCornerShape(12.dp)),
+                                            .clip(RoundedCornerShape(14.dp)),
                                         contentScale = ContentScale.Crop,
                                     )
                                     if (message.plaintext.isNotBlank()) {
@@ -1313,13 +1335,13 @@ private fun MessageBubble(
                                         .clip(CircleShape)
                                         .clickable(onClick = onVoicePlayToggle),
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = if (isOutgoing) Color.White else MaterialTheme.colorScheme.primary,
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = if (isPlayingVoice) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                             contentDescription = if (isPlayingVoice) "Pause voice note" else "Play voice note",
-                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            tint = if (isOutgoing) MaterialTheme.colorScheme.primary else Color.White,
                                         )
                                     }
                                 }
@@ -1336,8 +1358,11 @@ private fun MessageBubble(
                                                     .height(h.dp)
                                                     .clip(RoundedCornerShape(2.dp))
                                                     .background(
-                                                        if (isPlayingVoice) MaterialTheme.colorScheme.primary
-                                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                                                        when {
+                                                            isOutgoing -> Color.White.copy(alpha = if (isPlayingVoice) 1f else 0.72f)
+                                                            isPlayingVoice -> MaterialTheme.colorScheme.primary
+                                                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                                                        }
                                                     )
                                             )
                                         }
@@ -1345,9 +1370,9 @@ private fun MessageBubble(
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         text = if (isPlayingVoice) "Playing • ${formatDuration(message.mediaDurationSec)}"
-                                        else "Voice note • ${formatDuration(message.mediaDurationSec)}",
+                                        else "Voice message • ${formatDuration(message.mediaDurationSec)}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = secondaryBubbleTextColor,
                                     )
                                 }
                             }
@@ -1357,7 +1382,8 @@ private fun MessageBubble(
                             val sizeKb = ((message.decryptedMediaBytes?.size ?: 0) / 1024).coerceAtLeast(1)
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.background.copy(alpha = 0.5f),
+                                color = if (isOutgoing) Color.White.copy(alpha = 0.18f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable(onClick = onFileSaveClick),
@@ -1368,14 +1394,14 @@ private fun MessageBubble(
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = elzinoColors.goldContainer,
+                                        color = if (isOutgoing) Color.White.copy(alpha = 0.24f) else elzinoColors.goldContainer,
                                         modifier = Modifier.size(38.dp),
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.Filled.InsertDriveFile,
                                                 contentDescription = null,
-                                                tint = elzinoColors.goldBadge,
+                                                tint = if (isOutgoing) Color.White else elzinoColors.goldBadge,
                                                 modifier = Modifier.size(20.dp),
                                             )
                                         }
@@ -1383,21 +1409,22 @@ private fun MessageBubble(
                                     Spacer(Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = message.mediaFileName.ifBlank { "Encrypted Document" },
+                                            text = message.mediaFileName.ifBlank { "Document" },
                                             style = MaterialTheme.typography.titleSmall,
+                                            color = primaryBubbleTextColor,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = "$sizeKb KB • Tap to save decrypted copy",
+                                            text = "$sizeKb KB • Tap to save",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = secondaryBubbleTextColor,
                                         )
                                     }
                                     Icon(
                                         imageVector = Icons.Filled.Download,
-                                        contentDescription = "Save decrypted document",
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        contentDescription = "Save document",
+                                        tint = if (isOutgoing) Color.White else MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
@@ -1416,14 +1443,13 @@ private fun MessageBubble(
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontStyle = if (message.deleted) FontStyle.Italic else FontStyle.Normal
                         ),
-                        color = if (message.deleted) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.onSurface,
+                        color = if (message.deleted) secondaryBubbleTextColor else primaryBubbleTextColor,
                     )
                 }
 
                 Spacer(Modifier.height(4.dp))
 
-                // Timestamp, Edited label, Lock, and Read Receipt Checks
+                // Timestamp, Edited label, and Read Receipt Checks
                 Row(
                     modifier = Modifier.align(Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1433,21 +1459,13 @@ private fun MessageBubble(
                         Text(
                             text = "edited",
                             style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (message.encryptedVerified && !message.deleted) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
-                            modifier = Modifier.size(10.dp),
+                            color = secondaryBubbleTextColor,
                         )
                     }
                     Text(
                         text = formatMessageTime(message.createdAtMs),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = secondaryBubbleTextColor,
                     )
                     if (isOutgoing) {
                         val isReadByPeer = if (isVault) !message.pendingSync else message.readBy.size >= 2
@@ -1458,13 +1476,13 @@ private fun MessageBubble(
                         }
                         val statusTint = when {
                             message.pendingSync -> elzinoColors.offlineAmber
-                            isReadByPeer -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            isReadByPeer -> Color.White
+                            else -> Color.White.copy(alpha = 0.72f)
                         }
                         Icon(
                             imageVector = statusIcon,
                             contentDescription = when {
-                                message.pendingSync -> "Queued offline"
+                                message.pendingSync -> "Sending"
                                 isReadByPeer -> "Read"
                                 else -> "Sent"
                             },

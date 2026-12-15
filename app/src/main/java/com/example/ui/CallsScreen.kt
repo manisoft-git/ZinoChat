@@ -52,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -77,6 +78,7 @@ fun CallsScreen(
     onStartCall: (peerUid: String, peerName: String, callType: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val elzinoColors = LocalElzinoColors.current
     var showNewCallSheet by remember { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -205,17 +207,23 @@ fun CallsScreen(
             }
         }
 
-        FloatingActionButton(
-            onClick = { showNewCallSheet = true },
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)
+                .size(58.dp)
+                .shadow(10.dp, RoundedCornerShape(20.dp), spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd)
+                    )
+                )
+                .clickable { showNewCallSheet = true }
                 .testTag("new_call_fab"),
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            shape = RoundedCornerShape(18.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Filled.Call, contentDescription = "Start new call")
+            Icon(Icons.Filled.Call, contentDescription = "Start new call", tint = Color.White)
         }
     }
 
@@ -322,7 +330,7 @@ fun ActiveCallOverlay(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0xFF061B17), Color(0xFF081116), Color(0xFF0A1D24))
+                        listOf(Color(0xFF3A0B24), Color(0xFF1D0716), Color(0xFF2B0A22))
                     )
                 )
         ) {
@@ -335,7 +343,6 @@ fun ActiveCallOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                // Header E2EE Call Badge
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -353,12 +360,27 @@ fun ActiveCallOverlay(
                             color = Color.White.copy(alpha = 0.72f),
                         )
                     }
-                    Spacer(Modifier.height(36.dp))
-                    MonogramAvatar(
-                        name = peerName,
-                        colorIndex = abs(peerUid.hashCode()) % 8,
-                        size = 112.dp,
-                    )
+                    Spacer(Modifier.height(32.dp))
+                    // Luminous concentric rose-pink aura halo
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(172.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF5BA3).copy(alpha = 0.12f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(142.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF5BA3).copy(alpha = 0.22f))
+                        )
+                        MonogramAvatar(
+                            name = peerName,
+                            colorIndex = abs(peerUid.hashCode()) % 8,
+                            size = 112.dp,
+                        )
+                    }
                     Spacer(Modifier.height(20.dp))
                     Text(
                         text = peerName,
