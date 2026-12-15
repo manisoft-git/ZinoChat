@@ -86,21 +86,13 @@ fun CallsScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
-                    Text(
-                        text = "Calls",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = "Real-Time Voice & Video Calls",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                ManisoftBadge()
+                Text(
+                    text = "Calls",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
             }
 
             when (callsState) {
@@ -245,7 +237,7 @@ fun CallsScreen(
                 Text("Start Voice or Video Call", style = MaterialTheme.typography.titleLarge)
                 if (contacts.isEmpty()) {
                     Text(
-                        text = "No other Elzino contacts discovered yet. Invite another user to sign in with Google to ring them in real time.",
+                        text = "No contacts yet. Add a contact from Chats to place a call.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 12.dp),
@@ -345,28 +337,21 @@ fun ActiveCallOverlay(
             ) {
                 // Header E2EE Call Badge
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = elzinoColors.goldContainer.copy(alpha = 0.85f),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = null,
-                                tint = elzinoColors.goldBadge,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Elzino ${call.callType.replaceFirstChar { it.uppercase() }} Call • Mani\$oft",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = elzinoColors.goldBadge,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "End-to-end encrypted",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
                     }
                     Spacer(Modifier.height(36.dp))
                     MonogramAvatar(

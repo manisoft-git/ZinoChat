@@ -82,19 +82,26 @@ fun ElzinoRoot() {
     val cryptoManager = remember(context) { ElzinoCryptoManager(context) }
 
     var loadedAccount by remember { mutableStateOf(false) }
-    val primaryAccount by repository.observePrimaryAccount().collectAsStateWithLifecycle(initialValue = null)
+    val signedInAccount by repository.observeSignedInAccount().collectAsStateWithLifecycle(initialValue = null)
+    val savedAccounts by repository.observeSavedAccounts().collectAsStateWithLifecycle(initialValue = emptyList())
 
     LaunchedEffect(Unit) {
-        // Short tick so Room emits initial account state before showing onboarding
         kotlinx.coroutines.delay(120L)
         loadedAccount = true
     }
 
-    val account = primaryAccount
+    val account = signedInAccount
     when {
         account != null -> {
             key(account.userId) {
-                AuthenticatedElzinoShell(currentUserId = account.userId)
+                AuthenticatedElzinoShell(
+                    currentUserId = account.userId,
+                    onSignOut = {
+                        scope.launch {
+                            repository.signOutAccount(account.userId)
+                        }
+                    },
+                )
             }
         }
         !loadedAccount -> {
@@ -109,23 +116,26 @@ fun ElzinoRoot() {
         }
         else -> {
             AuthScreen(
-                onCreateProfile = { displayName, handle, pin ->
-                    scope.launch {
-                        repository.createOrUnlockLocalProfile(
-                            displayName = displayName,
-                            handle = handle,
-                            secretPin = pin,
-                            cryptoManager = cryptoManager,
-                        )
-                    }
-                }
+                savedAccounts = savedAccounts,
+                onSignUpWithGmail = { name, gmail, password ->
+                    repository.signUpWithGoogleEmail(name, gmail, password, cryptoManager)
+                },
+                onSignInWithGmail = { gmail, password ->
+                    repository.signInWithGoogleEmail(gmail, password, cryptoManager)
+                },
+                onContinueWithGoogle = { gmail, name ->
+                    repository.continueWithGoogleQuick(gmail, name, cryptoManager)
+                },
             )
         }
     }
 }
 
 @Composable
-private fun AuthenticatedElzinoShell(currentUserId: String) {
+private fun AuthenticatedElzinoShell(
+    currentUserId: String,
+    onSignOut: () -> Unit,
+) {
     val viewModel: ElzinoViewModel = viewModel(
         key = currentUserId,
         factory = viewModelFactory {
@@ -314,12 +324,11 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
                                 SettingsScreen(
                                     ownProfile = ownProfile,
                                     userAccount = userAccount,
-                                    keyFingerprint = viewModel.identityKeys.fingerprint,
                                     starredCount = starredMessages.size,
                                     onOpenStarred = { showStarredDialog = true },
                                     onSaveProfile = viewModel::updateProfile,
                                     onUpdateAccountSettings = viewModel::updateAccountSettings,
-                                    onSignOutClick = { showSecretPinGate = true },
+                                    onSignOutClick = onSignOut,
                                 )
                             }
                         } else {
@@ -388,12 +397,12 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
                                         )
                                         Spacer(Modifier.height(14.dp))
                                         Text(
-                                            text = "Elzino Encrypted Messenger",
+                                            text = "Elzino",
                                             style = MaterialTheme.typography.titleLarge,
                                         )
                                         Spacer(Modifier.height(6.dp))
                                         Text(
-                                            text = "Select a chat, group, status, or call • Powered by Mani\$oft",
+                                            text = "Select a chat to start messaging",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -521,12 +530,11 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
                                 ElzinoTab.SETTINGS -> SettingsScreen(
                                     ownProfile = ownProfile,
                                     userAccount = userAccount,
-                                    keyFingerprint = viewModel.identityKeys.fingerprint,
                                     starredCount = starredMessages.size,
                                     onOpenStarred = { showStarredDialog = true },
                                     onSaveProfile = viewModel::updateProfile,
                                     onUpdateAccountSettings = viewModel::updateAccountSettings,
-                                    onSignOutClick = { showSecretPinGate = true },
+                                    onSignOutClick = onSignOut,
                                 )
                             }
                         }
@@ -549,7 +557,7 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
                 currentTab = ElzinoTab.CHATS
             },
             onAddLocalContact = { name, handle ->
-                viewModel.addLocalContact(name, handle, "Encrypted Elzino Contact", (contactsOnly.size + 1) % 8)
+                viewModel.addLocalContact(name, handle, "Hey there! I am using Elzino.", (contactsOnly.size + 1) % 8)
             },
             onDismiss = { showNewChatSheet = false },
         )

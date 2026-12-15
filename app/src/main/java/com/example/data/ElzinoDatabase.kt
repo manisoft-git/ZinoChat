@@ -17,6 +17,8 @@ import org.json.JSONObject
 data class UserAccountEntity(
     @PrimaryKey val userId: String,
     val email: String?,
+    val passwordHash: String = "",
+    val isSignedIn: Boolean = true,
     val secretPin: String,
     val stealthMode: Boolean,
     val dataSaverEnabled: Boolean,
@@ -150,11 +152,20 @@ interface ElzinoDao {
     @Query("SELECT * FROM user_accounts WHERE userId = :userId LIMIT 1")
     fun observeAccount(userId: String): Flow<UserAccountEntity?>
 
-    @Query("SELECT * FROM user_accounts LIMIT 1")
-    fun observePrimaryAccount(): Flow<UserAccountEntity?>
+    @Query("SELECT * FROM user_accounts WHERE isSignedIn = 1 ORDER BY updatedAtMs DESC LIMIT 1")
+    fun observeSignedInAccount(): Flow<UserAccountEntity?>
+
+    @Query("SELECT * FROM user_accounts ORDER BY updatedAtMs DESC")
+    fun observeAllAccounts(): Flow<List<UserAccountEntity>>
+
+    @Query("SELECT * FROM user_accounts WHERE LOWER(email) = LOWER(:email) LIMIT 1")
+    suspend fun getAccountByEmail(email: String): UserAccountEntity?
 
     @Query("SELECT * FROM user_accounts WHERE userId = :userId LIMIT 1")
     suspend fun getAccount(userId: String): UserAccountEntity?
+
+    @Query("UPDATE user_accounts SET isSignedIn = 0")
+    suspend fun signOutAllAccounts()
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAccount(account: UserAccountEntity)
@@ -270,7 +281,7 @@ interface ElzinoDao {
         StatusEntity::class,
         CallEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class ElzinoDatabase : RoomDatabase() {

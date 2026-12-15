@@ -5,6 +5,7 @@ import com.example.crypto.ElzinoCryptoManager
 import com.example.crypto.IdentityKeyBundle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.security.MessageDigest
 import java.util.UUID
 import javax.crypto.SecretKey
 
@@ -16,8 +17,11 @@ import javax.crypto.SecretKey
 class ElzinoRepository(
     private val dao: ElzinoDao,
 ) {
-    fun observePrimaryAccount(): Flow<UserAccount?> =
-        dao.observePrimaryAccount().map { it?.toDomain() }
+    fun observeSignedInAccount(): Flow<UserAccount?> =
+        dao.observeSignedInAccount().map { it?.toDomain() }
+
+    fun observeSavedAccounts(): Flow<List<UserAccount>> =
+        dao.observeAllAccounts().map { list -> list.map { it.toDomain() } }
 
     fun observeUserAccount(uid: String): Flow<UserAccount?> =
         dao.observeAccount(uid).map { it?.toDomain() }
@@ -63,61 +67,181 @@ class ElzinoRepository(
     fun observeCalls(): Flow<List<CallSession>> =
         dao.observeCalls().map { list -> list.map { it.toDomain() } }
 
-    // --- ONBOARDING & LOCAL IDENTITY ---
+    // --- GMAIL / GOOGLE ACCOUNT SIGN-UP & SIGN-IN ---
 
-    suspend fun createOrUnlockLocalProfile(
+    suspend fun signUpWithGoogleEmail(
         displayName: String,
-        handle: String,
-        secretPin: String,
+        email: String,
+        password: String,
         cryptoManager: ElzinoCryptoManager,
     ): Result<String> = runCatching {
-        val uid = "elzino_owner"
-        val now = System.currentTimeMillis()
-        val cleanName = displayName.trim().ifBlank { "Elo Zino" }.take(60)
-        val cleanHandle = sanitizeHandle(handle.ifBlank { cleanName })
-        val cleanPin = secretPin.filter { it.isDigit() }.ifBlank { "2025" }.take(6)
-        val keys = cryptoManager.getOrCreateIdentityKeys(uid)
+        val cleanEmail = email.trim().lowercase()
+        require(isValidGoogleEmail(cleanEmail)) { "Enter a valid Gmail or Google email address." }
+        require(password.length >= 6) { "Password must be at least 6 characters." }
+        val existingByEmail = dao.getAccountByEmail(cleanEmail)
+        require(existingByEmail == null) { "An account with this Gmail already exists. Sign in instead." }
 
-        val existingAccount = dao.getAccount(uid)
+        val now = System.currentTimeMillis()
+        val emailLocal = cleanEmail.substringBefore("@")
+        val cleanName = displayName.trim().ifBlank {
+            emailLocal.replace(Regex("[._-]+"), " ")
+                .split(" ")
+                .filter { it.isNotBlank() }
+                .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
+                .ifBlank { "Elzino User" }
+        }.take(60)
+        val cleanHandle = sanitizeHandle(emailLocal)
+        val uid = "usr_${sha256Hex(cleanEmail).take(14)}"
+        val keys = cryptoManager.getOrCreateIdentityKeys(uid)
+        val passHash = hashPassword(uid, password)
+
+        dao.signOutAllAccounts()
         dao.upsertAccount(
             UserAccountEntity(
                 userId = uid,
-                email = "Local Private Vault • Mani\$oft",
-                secretPin = existingAccount?.secretPin ?: cleanPin,
-                stealthMode = existingAccount?.stealthMode ?: false,
-                dataSaverEnabled = existingAccount?.dataSaverEnabled ?: false,
-                readReceiptsEnabled = existingAccount?.readReceiptsEnabled ?: true,
-                pinnedChatIdsCsv = existingAccount?.pinnedChatIdsCsv ?: "",
-                mutedChatIdsCsv = existingAccount?.mutedChatIdsCsv ?: "",
-                createdAtMs = existingAccount?.createdAtMs ?: now,
+                email = cleanEmail,
+                passwordHash = passHash,
+                isSignedIn = true,
+                secretPin = "2025",
+                stealthMode = false,
+                dataSaverEnabled = false,
+                readReceiptsEnabled = true,
+                pinnedChatIdsCsv = "",
+                mutedChatIdsCsv = "",
+                createdAtMs = now,
                 updatedAtMs = now,
             )
         )
 
-        val existingProfile = dao.getProfile(uid)
         dao.upsertProfile(
             ProfileEntity(
                 userId = uid,
                 displayName = cleanName,
                 handle = cleanHandle,
-                statusBio = existingProfile?.statusBio ?: "Protected by Elzino E2EE • Mani\$oft",
-                avatarColor = existingProfile?.avatarColor ?: 0L,
+                statusBio = "Hey there! I am using Elzino.",
+                avatarColor = (Math.abs(uid.hashCode()) % 8).toLong(),
                 publicKey = keys.publicKeyBase64,
                 keyFingerprint = keys.fingerprint,
                 discoverable = true,
                 online = true,
                 lastSeenMs = now,
-                createdAtMs = existingProfile?.createdAtMs ?: now,
+                createdAtMs = now,
                 updatedAtMs = now,
             )
         )
 
-        // Ensure personal Elo Zino Vault exists
+        ensureSelfChat(uid, cleanName, keys, cryptoManager, now)
+        uid
+    }
+
+    suspend fun signInWithGoogleEmail(
+        email: String,
+        password: String,
+        cryptoManager: ElzinoCryptoManager,
+    ): Result<String> = runCatching {
+        val cleanEmail = email.trim().lowercase()
+        require(isValidGoogleEmail(cleanEmail)) { "Enter a valid Gmail or Google email address." }
+        val account = dao.getAccountByEmail(cleanEmail)
+            ?: error("No account found for $cleanEmail. Create a new account to continue.")
+
+        val expected = hashPassword(account.userId, password)
+        require(account.passwordHash.isEmpty() || account.passwordHash == expected) {
+            "Incorrect password for $cleanEmail."
+        }
+
+        val now = System.currentTimeMillis()
+        dao.signOutAllAccounts()
+        dao.upsertAccount(account.copy(isSignedIn = true, updatedAtMs = now))
+
+        val keys = cryptoManager.getOrCreateIdentityKeys(account.userId)
+        val profile = dao.getProfile(account.userId)
+        ensureSelfChat(account.userId, profile?.displayName ?: "You", keys, cryptoManager, now)
+        account.userId
+    }
+
+    suspend fun continueWithGoogleQuick(
+        email: String,
+        displayName: String,
+        cryptoManager: ElzinoCryptoManager,
+    ): Result<String> = runCatching {
+        val cleanEmail = email.trim().lowercase()
+        require(isValidGoogleEmail(cleanEmail)) { "Enter a valid Gmail or Google email address." }
+        val now = System.currentTimeMillis()
+        val existing = dao.getAccountByEmail(cleanEmail)
+        if (existing != null) {
+            dao.signOutAllAccounts()
+            dao.upsertAccount(existing.copy(isSignedIn = true, updatedAtMs = now))
+            val keys = cryptoManager.getOrCreateIdentityKeys(existing.userId)
+            val profile = dao.getProfile(existing.userId)
+            ensureSelfChat(existing.userId, profile?.displayName ?: "You", keys, cryptoManager, now)
+            return@runCatching existing.userId
+        }
+
+        val emailLocal = cleanEmail.substringBefore("@")
+        val cleanName = displayName.trim().ifBlank {
+            emailLocal.replace(Regex("[._-]+"), " ")
+                .split(" ")
+                .filter { it.isNotBlank() }
+                .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
+                .ifBlank { "Elzino User" }
+        }.take(60)
+        val uid = "usr_${sha256Hex(cleanEmail).take(14)}"
+        val keys = cryptoManager.getOrCreateIdentityKeys(uid)
+
+        dao.signOutAllAccounts()
+        dao.upsertAccount(
+            UserAccountEntity(
+                userId = uid,
+                email = cleanEmail,
+                passwordHash = "",
+                isSignedIn = true,
+                secretPin = "2025",
+                stealthMode = false,
+                dataSaverEnabled = false,
+                readReceiptsEnabled = true,
+                pinnedChatIdsCsv = "",
+                mutedChatIdsCsv = "",
+                createdAtMs = now,
+                updatedAtMs = now,
+            )
+        )
+        dao.upsertProfile(
+            ProfileEntity(
+                userId = uid,
+                displayName = cleanName,
+                handle = sanitizeHandle(emailLocal),
+                statusBio = "Hey there! I am using Elzino.",
+                avatarColor = (Math.abs(uid.hashCode()) % 8).toLong(),
+                publicKey = keys.publicKeyBase64,
+                keyFingerprint = keys.fingerprint,
+                discoverable = true,
+                online = true,
+                lastSeenMs = now,
+                createdAtMs = now,
+                updatedAtMs = now,
+            )
+        )
+        ensureSelfChat(uid, cleanName, keys, cryptoManager, now)
+        uid
+    }
+
+    suspend fun signOutAccount(userId: String) {
+        val acc = dao.getAccount(userId) ?: return
+        dao.upsertAccount(acc.copy(isSignedIn = false, updatedAtMs = System.currentTimeMillis()))
+    }
+
+    private suspend fun ensureSelfChat(
+        uid: String,
+        displayName: String,
+        keys: IdentityKeyBundle,
+        cryptoManager: ElzinoCryptoManager,
+        now: Long,
+    ) {
         val vaultId = "vault_$uid"
         if (dao.getChat(vaultId) == null) {
             val sessionKey = cryptoManager.deriveSessionKey(keys.keyPair.private, keys.publicKeyBase64, vaultId)
             val welcome = sessionKey?.let {
-                cryptoManager.encryptText("Welcome to Elo Zino Vault — AES-256-GCM locked locally by Mani\$oft.", it)
+                cryptoManager.encryptText("Message yourself to keep notes, photos, and files.", it)
             }
             dao.upsertChat(
                 ChatEntity(
@@ -125,8 +249,8 @@ class ElzinoRepository(
                     participantUidsCsv = listOf(uid).toCsv(),
                     creatorUid = uid,
                     peerUid = uid,
-                    creatorName = cleanName,
-                    peerName = "Elo Zino Vault",
+                    creatorName = displayName,
+                    peerName = "$displayName (You)",
                     creatorPublicKey = keys.publicKeyBase64,
                     peerPublicKey = keys.publicKeyBase64,
                     chatType = "vault",
@@ -152,7 +276,7 @@ class ElzinoRepository(
                         id = "msg_welcome_${UUID.randomUUID().toString().take(8)}",
                         chatId = vaultId,
                         senderUid = uid,
-                        senderName = cleanName,
+                        senderName = displayName,
                         participantUidsCsv = listOf(uid).toCsv(),
                         messageType = "text",
                         ciphertext = welcome.ciphertextBase64,
@@ -180,7 +304,18 @@ class ElzinoRepository(
                 )
             }
         }
-        uid
+    }
+
+    private fun isValidGoogleEmail(email: String): Boolean {
+        return Regex("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$").matches(email)
+    }
+
+    private fun hashPassword(uid: String, password: String): String =
+        sha256Hex("elzino:$uid:$password")
+
+    private fun sha256Hex(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 
     suspend fun addLocalContact(
@@ -243,7 +378,7 @@ class ElzinoRepository(
             creatorUid = me.userId,
             peerUid = peer.userId,
             creatorName = me.displayName,
-            peerName = if (isVault) "Elo Zino Vault" else peer.displayName,
+            peerName = if (isVault) "${me.displayName} (You)" else peer.displayName,
             creatorPublicKey = me.publicKey,
             peerPublicKey = peer.publicKey,
             chatType = if (isVault) "vault" else "direct",

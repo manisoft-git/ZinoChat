@@ -106,7 +106,7 @@ fun NewChatAndGroupSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = if (mode == 0) "New Encrypted Chat" else "New Encrypted Group",
+                text = if (mode == 0) "New chat" else "New group",
                 style = MaterialTheme.typography.titleLarge,
             )
 
@@ -116,14 +116,14 @@ fun NewChatAndGroupSheet(
                     onClick = { mode = 0 },
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                 ) {
-                    Text("Direct Chat")
+                    Text("Direct")
                 }
                 SegmentedButton(
                     selected = mode == 1,
                     onClick = { mode = 1 },
                     shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                 ) {
-                    Text("New Group")
+                    Text("New group")
                 }
             }
 
@@ -131,7 +131,7 @@ fun NewChatAndGroupSheet(
                 OutlinedTextField(
                     value = groupName,
                     onValueChange = { if (it.length <= 60) groupName = it },
-                    label = { Text("Group Name (e.g., Elo Zino Circle)") },
+                    label = { Text("Group name") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -200,7 +200,7 @@ fun NewChatAndGroupSheet(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Add New Contact (Generates ECDH P-256 Key)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text("Add new contact", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         OutlinedTextField(
                             value = newContactName,
                             onValueChange = { if (it.length <= 60) newContactName = it },
@@ -270,7 +270,7 @@ fun NewChatAndGroupSheet(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (isSelf) "${profile.displayName} (Elo Zino Vault)" else profile.displayName,
+                                    text = if (isSelf) "${profile.displayName} (You)" else profile.displayName,
                                     style = MaterialTheme.typography.titleSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -318,7 +318,7 @@ fun NewChatAndGroupSheet(
                 ) {
                     Icon(Icons.Filled.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Create E2EE Group (${selectedMemberUids.size + 1} member(s))")
+                    Text("Create group (${selectedMemberUids.size + 1})")
                 }
             }
             Spacer(Modifier.height(8.dp))

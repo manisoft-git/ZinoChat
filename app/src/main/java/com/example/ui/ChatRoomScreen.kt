@@ -301,28 +301,29 @@ fun ChatRoomScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = if (chatItem.disappearingSeconds > 0L) Icons.Filled.Timer else Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
+                        if (chatItem.disappearingSeconds > 0L) {
+                            Icon(
+                                imageVector = Icons.Filled.Timer,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
                         val subtitle = when {
                             chatItem.typingLabel != null -> chatItem.typingLabel
-                            chatItem.isVault -> "Personal E2EE Vault • Mani\$oft"
-                            !isOnline -> "Offline • Queued sync"
-                            chatItem.isGroup -> "${chatItem.thread.participantUids.size} members • E2EE"
-                            chatItem.peerOnline -> "Online • E2EE Active"
-                            else -> "End-to-end encrypted"
+                            chatItem.isVault -> "Message yourself"
+                            !isOnline -> "connecting…"
+                            chatItem.isGroup -> "${chatItem.thread.participantUids.size} members"
+                            chatItem.peerOnline -> "online"
+                            else -> "tap for info"
                         }
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = when {
-                                chatItem.typingLabel != null -> MaterialTheme.colorScheme.primary
-                                !isOnline -> elzinoColors.offlineAmber
-                                else -> MaterialTheme.colorScheme.primary
+                                chatItem.typingLabel != null || chatItem.peerOnline -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -467,30 +468,29 @@ fun ChatRoomScreen(
                             ) {
                                 Surface(
                                     modifier = Modifier.clickable { showSafetySheet = true },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = elzinoColors.goldContainer.copy(alpha = 0.85f),
-                                    border = BorderStroke(1.dp, elzinoColors.goldBadge.copy(alpha = 0.35f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.Lock,
                                             contentDescription = null,
-                                            tint = elzinoColors.goldBadge,
-                                            modifier = Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(12.dp),
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
                                             text = if (chatItem.disappearingSeconds > 0L) {
-                                                val timerStr = if (chatItem.disappearingSeconds == 86_400L) "24h" else "7d"
-                                                "E2EE Active • Disappearing messages ($timerStr)"
+                                                val timerStr = if (chatItem.disappearingSeconds == 86_400L) "24 hours" else "7 days"
+                                                "Disappearing messages are on ($timerStr)"
                                             } else {
                                                 stringResource(R.string.e2ee_banner_text)
                                             },
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }

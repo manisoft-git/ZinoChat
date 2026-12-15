@@ -113,11 +113,13 @@ fun MonogramAvatar(
         ) {
             when {
                 isVault -> {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = "Encrypted Vault",
-                        tint = elzinoColors.goldBadge,
-                        modifier = Modifier.size(size * 0.46f),
+                    Text(
+                        text = initials,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = (size.value * 0.36f).sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = elzinoColors.goldBadge,
                     )
                 }
                 isGroup -> {
@@ -304,26 +306,12 @@ fun SafetyNumberSheet(
 
             Spacer(Modifier.height(14.dp))
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = elzinoColors.goldContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "Protocol: ECDH P-256 + SHA-256 KDF + AES-256-GCM",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = elzinoColors.goldBadge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Every message, voice note, photo, and file is encrypted locally on your device using hardware-backed Android Keystore keys.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
+            Text(
+                text = "Messages and calls in this chat are end-to-end encrypted.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
 
             Spacer(Modifier.height(18.dp))
             TextButton(onClick = onDismiss) {
@@ -370,20 +358,11 @@ fun FullScreenMediaDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "$senderName • Decrypted locally",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = senderName,
+                        style = MaterialTheme.typography.titleSmall,
                         color = Color.White,
                     )
-                }
                 IconButton(onClick = onDismiss) {
                     Icon(
                         imageVector = Icons.Filled.Close,

@@ -125,7 +125,7 @@ class ElzinoViewModel(
         val directoryByUid = (dirState as? UiState.Success)?.data?.associateBy { it.userId }.orEmpty()
         val pinnedSet = account?.pinnedChatIds?.toSet().orEmpty()
         val mutedSet = account?.mutedChatIds?.toSet().orEmpty()
-        threads.map { thread ->
+        threads.filter { currentUserId in it.participantUids }.map { thread ->
             mapThreadToChatListItem(thread, directoryByUid, pinnedSet, mutedSet)
         }.sortedWith(
             compareByDescending<ChatListItem> { it.isPinned }
@@ -699,8 +699,8 @@ class ElzinoViewModel(
         }
         val livePeerProfile = directoryByUid[peerUid]
         val title = when {
-            isVault -> "Elo Zino Vault"
-            isGroup -> thread.groupName?.ifBlank { thread.peerName } ?: "Encrypted Group"
+            isVault -> "${livePeerProfile?.displayName ?: "You"} (You)"
+            isGroup -> thread.groupName?.ifBlank { thread.peerName } ?: "Group"
             livePeerProfile != null -> livePeerProfile.displayName
             thread.creatorUid == currentUserId -> thread.peerName
             else -> thread.creatorName
@@ -714,16 +714,16 @@ class ElzinoViewModel(
         }
         val decryptedPreview = when {
             thread.lastMessageType == "none" || thread.lastCiphertext.isBlank() ->
-                "End-to-end encrypted chat ready"
+                "Start messaging"
             else -> {
                 val key = resolveSessionKey(thread, peerPublicKey)
                 val plain = key?.let { cryptoManager.decryptText(thread.lastCiphertext, thread.lastIv, it) }
                 when {
                     plain != null -> plain
-                    thread.lastMessageType == "image" -> "Encrypted photo"
-                    thread.lastMessageType == "audio" -> "Encrypted voice note"
-                    thread.lastMessageType == "file" -> "Encrypted file"
-                    else -> "Encrypted message"
+                    thread.lastMessageType == "image" -> "Photo"
+                    thread.lastMessageType == "audio" -> "Voice message"
+                    thread.lastMessageType == "file" -> "Document"
+                    else -> "Message"
                 }
             }
         }

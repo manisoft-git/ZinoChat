@@ -83,7 +83,7 @@ fun ChatsListPane(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Brand Header
+            // Clean WhatsApp-style Top Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -91,30 +91,21 @@ fun ChatsListPane(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                IconButton(
+                    onClick = onOpenStarred,
+                    modifier = Modifier.testTag("open_starred_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = "Starred messages ($starredCount)",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = "Encrypted Chats & Groups",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onOpenStarred,
-                        modifier = Modifier.testTag("open_starred_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Star,
-                            contentDescription = "Starred messages ($starredCount)",
-                            tint = elzinoColors.goldBadge,
-                        )
-                    }
-                    ManisoftBadge()
                 }
             }
 
@@ -140,11 +131,12 @@ fun ChatsListPane(
                     )
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
                 )
             )
 
@@ -153,19 +145,20 @@ fun ChatsListPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf(
                     "all" to "All",
-                    "direct" to "Direct",
+                    "direct" to "Chats",
                     "groups" to "Groups",
-                    "vault" to "Vault",
+                    "vault" to "You",
                 ).forEach { (key, label) ->
                     FilterChip(
                         selected = filterMode == key,
                         onClick = { filterMode = key },
                         label = { Text(label) },
+                        shape = RoundedCornerShape(20.dp),
                     )
                 }
             }
@@ -225,12 +218,12 @@ fun ChatsListPane(
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 Text(
-                                    text = "No matching encrypted chats",
+                                    text = "No chats yet",
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Tap the button below to start a direct chat or encrypted group.",
+                                    text = "Tap the button below to start a new chat or group.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -239,8 +232,7 @@ fun ChatsListPane(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 92.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 92.dp),
                         ) {
                             items(filtered, key = { it.thread.id }) { item ->
                                 ChatListRow(
@@ -329,34 +321,25 @@ private fun ChatListRow(
     onClick: () -> Unit,
     onLongPress: () -> Unit,
 ) {
-    val elzinoColors = LocalElzinoColors.current
-    val shape = RoundedCornerShape(18.dp)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongPress,
             )
             .testTag("chat_item_${item.thread.id}"),
-        shape = shape,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.outlineVariant,
-        ),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        else androidx.compose.ui.graphics.Color.Transparent,
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MonogramAvatar(
                 name = item.title,
                 colorIndex = item.avatarColorIndex,
-                size = 50.dp,
+                size = 52.dp,
                 isVault = item.isVault,
                 isGroup = item.isGroup,
                 showOnlineDot = item.peerOnline,
@@ -368,46 +351,15 @@ private fun ChatListRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (item.isVault) {
-                            Spacer(Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = elzinoColors.goldContainer,
-                            ) {
-                                Text(
-                                    text = "VAULT",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = elzinoColors.goldBadge,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                        } else if (item.isGroup) {
-                            Spacer(Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                            ) {
-                                Text(
-                                    text = "GROUP",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = formatChatListTime(item.thread.lastMessageAtMs),
@@ -424,7 +376,7 @@ private fun ChatListRow(
                         Text(
                             text = item.typingLabel,
                             style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -435,18 +387,20 @@ private fun ChatListRow(
                             "image" -> Icons.Filled.Photo
                             "audio" -> Icons.Filled.Mic
                             "file" -> Icons.Filled.InsertDriveFile
-                            else -> Icons.Filled.Lock
+                            else -> null
                         }
-                        Icon(
-                            imageVector = previewIcon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Spacer(Modifier.width(5.dp))
+                        if (previewIcon != null && !stealthMode) {
+                            Icon(
+                                imageVector = previewIcon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                        }
                         Text(
-                            text = if (stealthMode) "🔒 Encrypted message" else item.decryptedPreview,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = if (stealthMode) "Message" else item.decryptedPreview,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -454,30 +408,30 @@ private fun ChatListRow(
                         )
                     }
                     if (item.disappearingSeconds > 0L) {
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
                         Icon(
                             imageVector = Icons.Filled.Timer,
                             contentDescription = "Disappearing messages active",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                     if (item.isMuted) {
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
                         Icon(
                             imageVector = Icons.Filled.NotificationsOff,
                             contentDescription = "Muted",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                     if (item.isPinned) {
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
                         Icon(
                             imageVector = Icons.Filled.PushPin,
                             contentDescription = "Pinned",
-                            tint = elzinoColors.goldBadge,
-                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }
