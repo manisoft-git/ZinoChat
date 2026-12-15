@@ -1,48 +1,38 @@
 package com.example.data
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
-
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
     data class Success<T>(val data: T) : UiState<T>
     data class Error(val message: String) : UiState<Nothing>
 }
 
-@Keep
-@IgnoreExtraProperties
 data class UserAccount(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val email: String? = null,
+    val secretPin: String = "2025",
+    val stealthMode: Boolean = false,
     val dataSaverEnabled: Boolean = false,
     val readReceiptsEnabled: Boolean = true,
     val pinnedChatIds: List<String> = emptyList(),
     val mutedChatIds: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
-@Keep
-@IgnoreExtraProperties
 data class StarredMessage(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val chatId: String = "",
     val chatTitle: String = "",
     val senderName: String = "",
     val messageType: String = "text",
     val preview: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
-@Keep
-@IgnoreExtraProperties
 data class DirectoryProfile(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val displayName: String = "",
     val handle: String = "",
@@ -52,15 +42,13 @@ data class DirectoryProfile(
     val keyFingerprint: String = "",
     val discoverable: Boolean = true,
     val online: Boolean = true,
-    @ServerTimestamp val lastSeen: Timestamp? = null,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val lastSeenMs: Long = System.currentTimeMillis(),
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
-@Keep
-@IgnoreExtraProperties
 data class ChatThread(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val participantUids: List<String> = emptyList(),
     val creatorUid: String = "",
     val peerUid: String = "",
@@ -75,20 +63,18 @@ data class ChatThread(
     val disappearingSeconds: Long? = null,
     val typingUid: String? = null,
     val typingName: String? = null,
-    val typingAt: Timestamp? = null,
+    val typingAtMs: Long? = null,
     val lastCiphertext: String = "",
     val lastIv: String = "",
     val lastMessageType: String = "none", // "none", "text", "image", "audio", "file"
     val lastSenderUid: String = "",
-    @ServerTimestamp val lastMessageAt: Timestamp? = null,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val lastMessageAtMs: Long = System.currentTimeMillis(),
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
-@Keep
-@IgnoreExtraProperties
 data class EncryptedMessage(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val chatId: String = "",
     val senderUid: String = "",
     val senderName: String = "",
@@ -113,14 +99,12 @@ data class EncryptedMessage(
     val senderPublicKey: String = "",
     val readBy: List<String> = emptyList(),
     val deleted: Boolean = false,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
-@Keep
-@IgnoreExtraProperties
 data class StatusUpdate(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val authorName: String = "",
     val authorColor: Long = 0L,
@@ -130,14 +114,12 @@ data class StatusUpdate(
     val imageBase64: String? = null,
     val discoverable: Boolean = true,
     val viewerUids: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
-@Keep
-@IgnoreExtraProperties
 data class CallSession(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val participantUids: List<String> = emptyList(),
     val callerUid: String = "",
     val calleeUid: String = "",
@@ -146,19 +128,14 @@ data class CallSession(
     val callType: String = "voice", // "voice" or "video"
     val status: String = "ringing", // "ringing", "connected", "ended", "declined", "missed"
     val durationSec: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
 data class ReplyContext(
     val messageId: String,
     val senderName: String,
     val snippet: String,
-)
-
-data class EncryptedMessageWithMeta(
-    val message: EncryptedMessage,
-    val pendingSync: Boolean,
 )
 
 data class DecryptedMessage(
@@ -183,7 +160,7 @@ data class DecryptedMessage(
     val deleted: Boolean,
     val pendingSync: Boolean,
     val encryptedVerified: Boolean,
-    val createdAt: Timestamp?,
+    val createdAtMs: Long,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -199,7 +176,7 @@ data class DecryptedMessage(
             deleted == other.deleted &&
             pendingSync == other.pendingSync &&
             encryptedVerified == other.encryptedVerified &&
-            createdAt == other.createdAt &&
+            createdAtMs == other.createdAtMs &&
             (decryptedMediaBytes?.size == other.decryptedMediaBytes?.size)
     }
 
@@ -228,4 +205,24 @@ data class ChatListItem(
     val typingLabel: String?,
     val disappearingSeconds: Long,
     val avatarColorIndex: Int,
+)
+
+data class RawCipherRecord(
+    val messageId: String,
+    val chatId: String,
+    val senderName: String,
+    val messageType: String,
+    val ciphertextPreview: String,
+    val ivPreview: String,
+    val hasEncryptedMedia: Boolean,
+    val createdAtMs: Long,
+)
+
+data class VaultStats(
+    val totalChats: Int,
+    val totalMessages: Int,
+    val totalContacts: Int,
+    val totalStatuses: Int,
+    val totalCalls: Int,
+    val totalStarred: Int,
 )

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
@@ -69,12 +70,16 @@ fun NewChatAndGroupSheet(
     currentUserId: String,
     onStartDirectChat: (DirectoryProfile) -> Unit,
     onCreateGroup: (groupName: String, groupColor: Int, members: List<DirectoryProfile>) -> Unit,
+    onAddLocalContact: (name: String, handle: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var mode by remember { mutableIntStateOf(0) } // 0 = Direct Chat, 1 = New E2EE Group
     var search by remember { mutableStateOf("") }
     var groupName by remember { mutableStateOf("") }
     var groupColor by remember { mutableIntStateOf(0) }
+    var showAddContactRow by remember { mutableStateOf(false) }
+    var newContactName by remember { mutableStateOf("") }
+    var newContactHandle by remember { mutableStateOf("") }
     val selectedMemberUids = remember { mutableStateListOf<String>() }
 
     val profiles = (directoryState as? UiState.Success)?.data.orEmpty()
@@ -159,15 +164,73 @@ fun NewChatAndGroupSheet(
                 }
             }
 
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                placeholder = { Text("Search name or @handle…") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                singleLine = true,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Search name or @handle…") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                )
+                IconButton(
+                    onClick = { showAddContactRow = !showAddContactRow },
+                    modifier = Modifier.testTag("toggle_add_contact_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PersonAdd,
+                        contentDescription = "Add new E2EE contact",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            if (showAddContactRow) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Add New Contact (Generates ECDH P-256 Key)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        OutlinedTextField(
+                            value = newContactName,
+                            onValueChange = { if (it.length <= 60) newContactName = it },
+                            label = { Text("Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = newContactHandle,
+                            onValueChange = { if (it.length <= 32) newContactHandle = it },
+                            label = { Text("Handle (optional)") },
+                            prefix = { Text("@") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = {
+                                onAddLocalContact(newContactName, newContactHandle)
+                                newContactName = ""
+                                newContactHandle = ""
+                                showAddContactRow = false
+                            },
+                            enabled = newContactName.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Save Contact")
+                        }
+                    }
+                }
+            }
 
             LazyColumn(
                 modifier = Modifier

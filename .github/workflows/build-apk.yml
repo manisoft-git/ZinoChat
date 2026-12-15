@@ -2,6 +2,9 @@ name: Build Elzino APK
 
 on:
   push:
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 permissions:
@@ -35,37 +38,20 @@ jobs:
           yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
           "$SDK_MANAGER" "platforms;android-36.1" "platform-tools" || true
 
-      - name: Prepare Firebase config, debug keystore, and env
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+      - name: Prepare debug signing keystore and env
         run: |
           touch .env
-          if [ ! -f app/google-services.json ]; then
-            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-              echo "Restored app/google-services.json from GitHub Secret."
-            else
-              echo "::error::Missing app/google-services.json. Add your google-services.json contents as a GitHub Actions secret named GOOGLE_SERVICES_JSON (Settings -> Secrets and variables -> Actions -> New repository secret)."
-              exit 1
-            fi
-          fi
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
-            echo "Restored debug.keystore from GitHub Secret."
-          elif [ -f debug.keystore.base64 ]; then
+          if [ -f debug.keystore.base64 ]; then
             tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
-            echo "Restored debug.keystore from debug.keystore.base64."
           fi
           if [ ! -s debug.keystore ]; then
-            echo "Generating fallback debug.keystore..."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+              -dname "CN=Elzino Debug,O=Manisoft,C=US"
           fi
 
       - name: Build Elzino APK
@@ -88,4 +74,4 @@ jobs:
           TAG="v1.0.${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" Elzino.apk \
             --title "Elzino $TAG (Powered by Mani\$oft)" \
-            --notes "Direct Android APK download for Elzino. Tap Elzino.apk below on your Android phone to install."
+            --notes "Standalone Elzino Android APK (Zero Firebase required). Tap Elzino.apk below on your Android phone to download and install."

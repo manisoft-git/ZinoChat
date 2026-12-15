@@ -68,6 +68,7 @@ fun ChatsListPane(
     selectedChatId: String?,
     searchQuery: String,
     starredCount: Int,
+    stealthMode: Boolean = false,
     onSearchQueryChange: (String) -> Unit,
     onSelectChat: (String) -> Unit,
     onNewChatClick: () -> Unit,
@@ -245,6 +246,7 @@ fun ChatsListPane(
                                 ChatListRow(
                                     item = item,
                                     selected = item.thread.id == selectedChatId,
+                                    stealthMode = stealthMode,
                                     onClick = { onSelectChat(item.thread.id) },
                                     onLongPress = { optionsTarget = item },
                                 )
@@ -323,6 +325,7 @@ fun ChatsListPane(
 private fun ChatListRow(
     item: ChatListItem,
     selected: Boolean,
+    stealthMode: Boolean,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
 ) {
@@ -407,7 +410,7 @@ private fun ChatListRow(
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = formatChatListTime(item.thread.lastMessageAt),
+                        text = formatChatListTime(item.thread.lastMessageAtMs),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -442,7 +445,7 @@ private fun ChatListRow(
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = item.decryptedPreview,
+                            text = if (stealthMode) "🔒 Encrypted message" else item.decryptedPreview,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

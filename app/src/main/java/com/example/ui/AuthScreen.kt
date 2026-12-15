@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,26 +20,26 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.EnhancedEncryption
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,40 +48,28 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.auth.attemptAutoSignIn
-import com.example.auth.onGoogleSignInClicked
 import com.example.ui.theme.LocalElzinoColors
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit,
+    onCreateProfile: (displayName: String, handle: String, secretPin: String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     val elzinoColors = LocalElzinoColors.current
 
+    var displayName by remember { mutableStateOf("Elo Zino") }
+    var handle by remember { mutableStateOf("elo_zino") }
+    var secretPin by remember { mutableStateOf("2025") }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = { /* Interactive button remains visible */ },
-            scope = scope,
-        )
-    }
 
     Box(
         modifier = Modifier
@@ -102,11 +89,11 @@ fun AuthScreen(
                 modifier = Modifier.widthIn(max = 520.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Hero Artwork Card with Atmospheric Gradient Overlay
+                // Hero Artwork Card
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp)
+                        .height(200.dp)
                         .clip(RoundedCornerShape(28.dp))
                 ) {
                     Image(
@@ -122,7 +109,7 @@ fun AuthScreen(
                                 Brush.verticalGradient(
                                     colors = listOf(
                                         Color.Transparent,
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.85f)
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.88f)
                                     )
                                 )
                             )
@@ -191,51 +178,107 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(18.dp))
 
                 Text(
-                    text = "Real-time privacy,\nengineered for Elo Zino.",
-                    style = MaterialTheme.typography.headlineMedium,
+                    text = "Set up your private Elzino Vault",
+                    style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center,
                 )
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
 
                 Text(
-                    text = "Every message and photo is locked on your device before it touches the cloud.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "100% standalone & offline-ready — zero third-party cloud accounts required.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
 
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(16.dp))
+
+                // Profile & Secret Panel PIN Inputs
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = displayName,
+                            onValueChange = { if (it.length <= 60) displayName = it },
+                            label = { Text("Display Name") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("setup_display_name_input"),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = handle,
+                            onValueChange = { if (it.length <= 32) handle = it },
+                            label = { Text("Elzino Handle") },
+                            prefix = { Text("@") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("setup_handle_input"),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = secretPin,
+                            onValueChange = { next ->
+                                val digits = next.filter { it.isDigit() }
+                                if (digits.length <= 6) secretPin = digits
+                            },
+                            label = { Text("Secret Mani\$oft Panel PIN (4–6 digits)") },
+                            supportingText = {
+                                Text("Tap the gold Mani\$oft badge 5 times anywhere inside the app to unlock your hidden control panel.")
+                            },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("setup_secret_pin_input"),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
 
                 FeatureHighlightRow(
                     icon = Icons.Filled.EnhancedEncryption,
-                    title = "ECDH P-256 + AES-256-GCM",
-                    subtitle = "Hardware-wrapped identity keys and 60-digit safety verification.",
+                    title = "On-Device ECDH P-256 + AES-256-GCM",
+                    subtitle = "Hardware-backed keys lock every text, voice note, photo, and file.",
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 FeatureHighlightRow(
-                    icon = Icons.Filled.PhotoLibrary,
-                    title = "Encrypted Media Sharing",
-                    subtitle = "Share photos with adaptive Data-Saver compression and zero storage permissions.",
+                    icon = Icons.Filled.Key,
+                    title = "Hidden Mani\$oft Control Panel",
+                    subtitle = "Tap the Mani\$oft badge 5x to inspect live ciphertexts, add contacts, and manage vault controls.",
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 FeatureHighlightRow(
-                    icon = Icons.Filled.CloudOff,
-                    title = "Offline-First Queue & Sync",
-                    subtitle = "Compose encrypted messages with zero signal; auto-delivers on reconnect.",
+                    icon = Icons.Filled.Mic,
+                    title = "Full Messenger Suite",
+                    subtitle = "Encrypted Groups, Voice Notes, Documents, 24h Statuses, Calls, Reactions & Replies.",
                 )
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(18.dp))
 
                 AnimatedVisibility(visible = errorMessage != null) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 14.dp),
+                            .padding(bottom = 12.dp),
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
                     ) {
@@ -250,30 +293,23 @@ fun AuthScreen(
 
                 Button(
                     onClick = {
+                        if (displayName.isBlank()) {
+                            errorMessage = "Please enter your display name."
+                            return@Button
+                        }
+                        if (secretPin.length < 4) {
+                            errorMessage = "Secret PIN must be at least 4 digits."
+                            return@Button
+                        }
                         errorMessage = null
                         isLoading = true
-                        onGoogleSignInClicked(
-                            context = context,
-                            credentialManager = credentialManager,
-                            onAuthSuccess = {
-                                isLoading = false
-                                onAuthSuccess()
-                            },
-                            onAuthError = { msg ->
-                                isLoading = false
-                                errorMessage = msg
-                            },
-                            scope = scope,
-                            onAuthCancelled = {
-                                isLoading = false
-                            },
-                        )
+                        onCreateProfile(displayName, handle, secretPin)
                     },
                     enabled = !isLoading,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(54.dp)
-                        .testTag("google_sign_in_button"),
+                        .testTag("launch_elzino_button"),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -294,7 +330,7 @@ fun AuthScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = stringResource(R.string.action_sign_in_google),
+                            text = stringResource(R.string.action_launch_elzino),
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
@@ -303,7 +339,7 @@ fun AuthScreen(
                 Spacer(Modifier.height(14.dp))
 
                 Text(
-                    text = "Elzino by Mani\$oft • Keys never leave your device",
+                    text = "Elzino by Mani\$oft • Private on-device encrypted storage",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -326,12 +362,12 @@ private fun FeatureHighlightRow(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
@@ -340,7 +376,7 @@ private fun FeatureHighlightRow(
                     imageVector = icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -350,7 +386,6 @@ private fun FeatureHighlightRow(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                Spacer(Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,

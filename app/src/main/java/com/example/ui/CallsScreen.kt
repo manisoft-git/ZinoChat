@@ -191,7 +191,7 @@ fun CallsScreen(
                                                 Spacer(Modifier.width(5.dp))
                                                 val durationLabel = if (call.durationSec > 0) " • ${formatDuration(call.durationSec.toInt())}" else ""
                                                 Text(
-                                                    text = "${call.status.replaceFirstChar { it.uppercase() }}$durationLabel • ${formatChatListTime(call.createdAt)}",
+                                                    text = "${call.status.replaceFirstChar { it.uppercase() }}$durationLabel • ${formatChatListTime(call.createdAtMs)}",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )

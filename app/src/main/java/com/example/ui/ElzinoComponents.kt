@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,7 +41,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,10 +65,14 @@ import com.example.R
 import com.example.ui.theme.AvatarPalette
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalElzinoColors
-import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/**
+ * Secret trigger invoked when the user taps the gold Mani$oft badge 5 times rapidly.
+ */
+val LocalSecretPanelTrigger = compositionLocalOf<() -> Unit> { {} }
 
 @Composable
 fun MonogramAvatar(
@@ -148,8 +158,22 @@ fun MonogramAvatar(
 @Composable
 fun ManisoftBadge(modifier: Modifier = Modifier) {
     val elzinoColors = LocalElzinoColors.current
+    val openSecretPanel = LocalSecretPanelTrigger.current
+    var tapCount by remember { mutableIntStateOf(0) }
+    var lastTapMs by remember { mutableLongStateOf(0L) }
+
     Surface(
-        modifier = modifier,
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .clickable {
+                val now = System.currentTimeMillis()
+                tapCount = if (now - lastTapMs <= 1600L) tapCount + 1 else 1
+                lastTapMs = now
+                if (tapCount >= 5) {
+                    tapCount = 0
+                    openSecretPanel()
+                }
+            },
         shape = RoundedCornerShape(50),
         color = elzinoColors.goldContainer,
         border = BorderStroke(1.dp, elzinoColors.goldBadge.copy(alpha = 0.45f)),
@@ -294,7 +318,7 @@ fun SafetyNumberSheet(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Compare these 60 digits with $chatTitle. If they match, neither Mani\$oft servers nor anyone on the network can read your messages or photos.",
+                        text = "Every message, voice note, photo, and file is encrypted locally on your device using hardware-backed Android Keystore keys.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -403,19 +427,19 @@ fun OfflineRangeInfoDialog(onDismiss: () -> Unit) {
         },
         title = {
             Text(
-                text = "Offline Queue & Long-Range Limits",
+                text = "Local Vault & Long-Range Limits",
                 style = MaterialTheme.typography.titleLarge,
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "What Elzino does offline right now:",
+                    text = "How Elzino runs right now (Zero-Firebase Mode):",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = "• Write, encrypt, and queue messages & photos with zero signal. They deliver automatically the instant any Wi-Fi or mobile data reconnects.\n• Enable Data-Saver mode in Settings to shrink encrypted photos down to ~45 KB for weak 2G/3G links.",
+                    text = "• 100% standalone on-device SQLite vault encrypted with ECDH P-256 + AES-256-GCM.\n• Works completely offline with zero third-party cloud keys. Tap the gold Mani\$oft badge 5 times to open your hidden Secret Panel.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Text(
@@ -424,7 +448,7 @@ fun OfflineRangeInfoDialog(onDismiss: () -> Unit) {
                     color = MaterialTheme.colorScheme.secondary,
                 )
                 Text(
-                    text = "Bluetooth and Wi-Fi Direct only reach 10–100 meters. Sending messages across cities or countries without cellular data or Wi-Fi physically requires carrier SMS, satellite messaging hardware, or external radio transceivers (such as LoRa).",
+                    text = "Bluetooth and Wi-Fi Direct only reach 10–100 meters. Delivering messages across cities or countries without cellular data or Wi-Fi physically requires carrier SMS, satellite messaging hardware, or external LoRa radios.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -437,16 +461,16 @@ fun OfflineRangeInfoDialog(onDismiss: () -> Unit) {
     )
 }
 
-fun formatMessageTime(timestamp: Timestamp?): String {
-    val date = timestamp?.toDate() ?: Date()
+fun formatMessageTime(epochMs: Long): String {
+    val date = Date(if (epochMs > 0L) epochMs else System.currentTimeMillis())
     val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
     return fmt.format(date)
 }
 
-fun formatChatListTime(timestamp: Timestamp?): String {
-    val date = timestamp?.toDate() ?: return ""
-    val now = System.currentTimeMillis()
-    val diffMs = now - date.time
+fun formatChatListTime(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    val date = Date(epochMs)
+    val diffMs = System.currentTimeMillis() - epochMs
     val pattern = if (diffMs < 86_400_000L) "h:mm a" else "MMM d"
     return SimpleDateFormat(pattern, Locale.getDefault()).format(date)
 }

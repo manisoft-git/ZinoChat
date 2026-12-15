@@ -1445,7 +1445,7 @@ private fun MessageBubble(
                         )
                     }
                     Text(
-                        text = formatMessageTime(message.createdAt),
+                        text = formatMessageTime(message.createdAtMs),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

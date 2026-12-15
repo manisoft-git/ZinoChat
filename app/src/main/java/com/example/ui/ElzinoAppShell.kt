@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,7 +39,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -52,60 +53,79 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
-import com.example.auth.signOutFromElzino
 import com.example.crypto.ElzinoCryptoManager
 import com.example.data.ChatListItem
+import com.example.data.ElzinoDatabase
 import com.example.data.ElzinoRepository
-import com.example.data.ElzinoSocialRepository
 import com.example.data.MediaProcessor
 import com.example.data.NetworkMonitor
 import com.example.data.UiState
 import com.example.data.VoiceNoteManager
 import com.example.viewmodel.ElzinoViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
 
 private enum class ElzinoTab { CHATS, UPDATES, CALLS, SETTINGS }
 
 @Composable
 fun ElzinoRoot() {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repository = remember(context) {
+        ElzinoRepository(ElzinoDatabase.getInstance(context).elzinoDao())
+    }
+    val cryptoManager = remember(context) { ElzinoCryptoManager(context) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    var loadedAccount by remember { mutableStateOf(false) }
+    val primaryAccount by repository.observePrimaryAccount().collectAsStateWithLifecycle(initialValue = null)
+
+    LaunchedEffect(Unit) {
+        // Short tick so Room emits initial account state before showing onboarding
+        kotlinx.coroutines.delay(120L)
+        loadedAccount = true
     }
 
-    val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        val uid = user.uid
-        // Key both composition and ViewModel by uid so switching accounts disposes old listeners cleanly
-        key(uid) {
-            AuthenticatedElzinoShell(currentUserId = uid)
+    val account = primaryAccount
+    when {
+        account != null -> {
+            key(account.userId) {
+                AuthenticatedElzinoShell(currentUserId = account.userId)
+            }
+        }
+        !loadedAccount -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        else -> {
+            AuthScreen(
+                onCreateProfile = { displayName, handle, pin ->
+                    scope.launch {
+                        repository.createOrUnlockLocalProfile(
+                            displayName = displayName,
+                            handle = handle,
+                            secretPin = pin,
+                            cryptoManager = cryptoManager,
+                        )
+                    }
+                }
+            )
         }
     }
 }
 
 @Composable
 private fun AuthenticatedElzinoShell(currentUserId: String) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
     val viewModel: ElzinoViewModel = viewModel(
         key = currentUserId,
         factory = viewModelFactory {
@@ -113,11 +133,9 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
+                val dao = ElzinoDatabase.getInstance(app).elzinoDao()
                 ElzinoViewModel(
-                    repository = ElzinoRepository(db),
-                    socialRepository = ElzinoSocialRepository(db),
+                    repository = ElzinoRepository(dao),
                     cryptoManager = ElzinoCryptoManager(app),
                     mediaProcessor = MediaProcessor(app),
                     voiceNoteManager = VoiceNoteManager(app),
@@ -134,6 +152,8 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
     val callsState by viewModel.callsState.collectAsStateWithLifecycle()
     val activeCallSession by viewModel.activeCallSession.collectAsStateWithLifecycle()
     val starredMessages by viewModel.starredMessages.collectAsStateWithLifecycle()
+    val rawCipherRecords by viewModel.rawCipherRecords.collectAsStateWithLifecycle()
+    val vaultStats by viewModel.vaultStats.collectAsStateWithLifecycle()
     val ownProfile by viewModel.ownProfile.collectAsStateWithLifecycle()
     val userAccount by viewModel.userAccount.collectAsStateWithLifecycle()
     val selectedChatId by viewModel.selectedChatId.collectAsStateWithLifecycle()
@@ -150,6 +170,8 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
     var currentTab by remember { mutableStateOf(ElzinoTab.CHATS) }
     var showNewChatSheet by remember { mutableStateOf(false) }
     var showStarredDialog by remember { mutableStateOf(false) }
+    var showSecretPinGate by remember { mutableStateOf(false) }
+    var showSecretPanel by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(statusBanner) {
@@ -160,15 +182,11 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
         }
     }
 
-    val performSignOut: () -> Unit = {
-        signOutFromElzino(
-            credentialManager = credentialManager,
-            scope = scope,
-            beforeSignOut = { viewModel.markOfflineBeforeSignOut() },
-        )
-    }
-
     val allChatsList = (chatsState as? UiState.Success)?.data.orEmpty()
+    val stealthMode = userAccount?.stealthMode ?: false
+    val contactsOnly = (directoryState as? UiState.Success)?.data
+        ?.filter { it.userId != currentUserId }
+        .orEmpty()
 
     @Composable
     fun RenderChatRoom(openChat: ChatListItem, showBack: Boolean, modifier: Modifier) {
@@ -198,7 +216,7 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
             onEditMessage = { msgId, newText -> viewModel.editMessage(openChat, msgId, newText) },
             onForwardMessage = viewModel::forwardMessage,
             onStarMessage = { msg -> viewModel.starMessage(openChat, msg) },
-            onRecallMessage = { msgId -> viewModel.recallMessage(openChat.thread.id, msgId) },
+            onRecallMessage = { msgId -> viewModel.recallMessage(msgId) },
             onTypingChanged = { active -> viewModel.notifyTyping(openChat.thread.id, active) },
             onSetDisappearingTimer = { sec -> viewModel.setDisappearingTimer(openChat.thread.id, sec) },
             onTogglePin = { viewModel.togglePinChat(openChat) },
@@ -211,114 +229,269 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
         )
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        val isExpanded = maxWidth >= 760.dp
+    CompositionLocalProvider(LocalSecretPanelTrigger provides { showSecretPinGate = true }) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            val isExpanded = maxWidth >= 760.dp
 
-        if (isExpanded) {
-            // Adaptive Expanded Layout: NavigationRail + Canonical List-Detail
-            Scaffold(
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            ) { innerPadding ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.statusBarsPadding(),
+            if (isExpanded) {
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                ) { innerPadding ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
                     ) {
-                        Spacer(Modifier.height(12.dp))
-                        NavigationRailItem(
-                            selected = currentTab == ElzinoTab.CHATS,
-                            onClick = { currentTab = ElzinoTab.CHATS },
-                            icon = {
-                                Icon(
-                                    if (currentTab == ElzinoTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
-                                    contentDescription = stringResource(R.string.nav_chats)
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_chats)) },
-                            modifier = Modifier.testTag("nav_chats"),
-                        )
-                        NavigationRailItem(
-                            selected = currentTab == ElzinoTab.UPDATES,
-                            onClick = { currentTab = ElzinoTab.UPDATES },
-                            icon = {
-                                Icon(
-                                    if (currentTab == ElzinoTab.UPDATES) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge,
-                                    contentDescription = stringResource(R.string.nav_updates)
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_updates)) },
-                            modifier = Modifier.testTag("nav_updates"),
-                        )
-                        NavigationRailItem(
-                            selected = currentTab == ElzinoTab.CALLS,
-                            onClick = { currentTab = ElzinoTab.CALLS },
-                            icon = {
-                                Icon(
-                                    if (currentTab == ElzinoTab.CALLS) Icons.Filled.Call else Icons.Outlined.Call,
-                                    contentDescription = stringResource(R.string.nav_calls)
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_calls)) },
-                            modifier = Modifier.testTag("nav_calls"),
-                        )
-                        NavigationRailItem(
-                            selected = currentTab == ElzinoTab.SETTINGS,
-                            onClick = { currentTab = ElzinoTab.SETTINGS },
-                            icon = {
-                                Icon(
-                                    if (currentTab == ElzinoTab.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
-                                    contentDescription = stringResource(R.string.nav_settings)
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_settings)) },
-                            modifier = Modifier.testTag("nav_settings"),
-                        )
-                    }
-
-                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                    if (currentTab == ElzinoTab.SETTINGS) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .statusBarsPadding()
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.statusBarsPadding(),
                         ) {
-                            AnimatedVisibility(visible = !isOnline) { OfflineStatusBanner() }
-                            SettingsScreen(
-                                ownProfile = ownProfile,
-                                userAccount = userAccount,
-                                keyFingerprint = viewModel.identityKeys.fingerprint,
-                                starredCount = starredMessages.size,
-                                onOpenStarred = { showStarredDialog = true },
-                                onSaveProfile = viewModel::updateProfile,
-                                onUpdateAccountSettings = viewModel::updateAccountSettings,
-                                onSignOutClick = performSignOut,
+                            Spacer(Modifier.height(12.dp))
+                            NavigationRailItem(
+                                selected = currentTab == ElzinoTab.CHATS,
+                                onClick = { currentTab = ElzinoTab.CHATS },
+                                icon = {
+                                    Icon(
+                                        if (currentTab == ElzinoTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
+                                        contentDescription = stringResource(R.string.nav_chats)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.nav_chats)) },
+                                modifier = Modifier.testTag("nav_chats"),
+                            )
+                            NavigationRailItem(
+                                selected = currentTab == ElzinoTab.UPDATES,
+                                onClick = { currentTab = ElzinoTab.UPDATES },
+                                icon = {
+                                    Icon(
+                                        if (currentTab == ElzinoTab.UPDATES) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge,
+                                        contentDescription = stringResource(R.string.nav_updates)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.nav_updates)) },
+                                modifier = Modifier.testTag("nav_updates"),
+                            )
+                            NavigationRailItem(
+                                selected = currentTab == ElzinoTab.CALLS,
+                                onClick = { currentTab = ElzinoTab.CALLS },
+                                icon = {
+                                    Icon(
+                                        if (currentTab == ElzinoTab.CALLS) Icons.Filled.Call else Icons.Outlined.Call,
+                                        contentDescription = stringResource(R.string.nav_calls)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.nav_calls)) },
+                                modifier = Modifier.testTag("nav_calls"),
+                            )
+                            NavigationRailItem(
+                                selected = currentTab == ElzinoTab.SETTINGS,
+                                onClick = { currentTab = ElzinoTab.SETTINGS },
+                                icon = {
+                                    Icon(
+                                        if (currentTab == ElzinoTab.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
+                                        contentDescription = stringResource(R.string.nav_settings)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.nav_settings)) },
+                                modifier = Modifier.testTag("nav_settings"),
                             )
                         }
-                    } else {
-                        // Left Pane
+
+                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        if (currentTab == ElzinoTab.SETTINGS) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .statusBarsPadding()
+                            ) {
+                                AnimatedVisibility(visible = !isOnline) { OfflineStatusBanner() }
+                                SettingsScreen(
+                                    ownProfile = ownProfile,
+                                    userAccount = userAccount,
+                                    keyFingerprint = viewModel.identityKeys.fingerprint,
+                                    starredCount = starredMessages.size,
+                                    onOpenStarred = { showStarredDialog = true },
+                                    onSaveProfile = viewModel::updateProfile,
+                                    onUpdateAccountSettings = viewModel::updateAccountSettings,
+                                    onSignOutClick = { showSecretPinGate = true },
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .width(350.dp)
+                                    .fillMaxHeight()
+                                    .statusBarsPadding()
+                            ) {
+                                AnimatedVisibility(visible = !isOnline) { OfflineStatusBanner() }
+                                when (currentTab) {
+                                    ElzinoTab.CHATS -> ChatsListPane(
+                                        chatsState = chatsState,
+                                        selectedChatId = selectedChatId,
+                                        searchQuery = searchQuery,
+                                        starredCount = starredMessages.size,
+                                        stealthMode = stealthMode,
+                                        onSearchQueryChange = viewModel::updateSearchQuery,
+                                        onSelectChat = { viewModel.selectChat(it) },
+                                        onNewChatClick = { showNewChatSheet = true },
+                                        onOpenStarred = { showStarredDialog = true },
+                                        onTogglePin = viewModel::togglePinChat,
+                                        onToggleMute = viewModel::toggleMuteChat,
+                                    )
+
+                                    ElzinoTab.UPDATES -> UpdatesScreen(
+                                        statusesState = statusesState,
+                                        ownProfile = ownProfile,
+                                        currentUserId = currentUserId,
+                                        isUploading = isSendingMedia,
+                                        onPostTextStatus = viewModel::postTextStatus,
+                                        onPostImageStatus = viewModel::postImageStatus,
+                                        onMarkStatusViewed = viewModel::markStatusViewed,
+                                        onDeleteStatus = viewModel::deleteStatus,
+                                    )
+
+                                    ElzinoTab.CALLS -> CallsScreen(
+                                        callsState = callsState,
+                                        directoryState = directoryState,
+                                        currentUserId = currentUserId,
+                                        onStartCall = viewModel::startCall,
+                                    )
+
+                                    ElzinoTab.SETTINGS -> Unit
+                                }
+                            }
+
+                            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            val openChat = activeChatItem
+                            if (openChat != null) {
+                                RenderChatRoom(openChat = openChat, showBack = false, modifier = Modifier.weight(1f))
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Lock,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(56.dp),
+                                        )
+                                        Spacer(Modifier.height(14.dp))
+                                        Text(
+                                            text = "Elzino Encrypted Messenger",
+                                            style = MaterialTheme.typography.titleLarge,
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = "Select a chat, group, status, or call • Powered by Mani\$oft",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                val openChat = activeChatItem
+                if (openChat != null) {
+                    Scaffold(
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    ) { innerPadding ->
+                        RenderChatRoom(
+                            openChat = openChat,
+                            showBack = true,
+                            modifier = Modifier.padding(innerPadding),
+                        )
+                    }
+                } else {
+                    Scaffold(
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        bottomBar = {
+                            Column {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                ) {
+                                    NavigationBarItem(
+                                        selected = currentTab == ElzinoTab.CHATS,
+                                        onClick = { currentTab = ElzinoTab.CHATS },
+                                        icon = {
+                                            Icon(
+                                                if (currentTab == ElzinoTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
+                                                contentDescription = stringResource(R.string.nav_chats)
+                                            )
+                                        },
+                                        label = { Text(stringResource(R.string.nav_chats)) },
+                                        modifier = Modifier.testTag("nav_chats"),
+                                    )
+                                    NavigationBarItem(
+                                        selected = currentTab == ElzinoTab.UPDATES,
+                                        onClick = { currentTab = ElzinoTab.UPDATES },
+                                        icon = {
+                                            Icon(
+                                                if (currentTab == ElzinoTab.UPDATES) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge,
+                                                contentDescription = stringResource(R.string.nav_updates)
+                                            )
+                                        },
+                                        label = { Text(stringResource(R.string.nav_updates)) },
+                                        modifier = Modifier.testTag("nav_updates"),
+                                    )
+                                    NavigationBarItem(
+                                        selected = currentTab == ElzinoTab.CALLS,
+                                        onClick = { currentTab = ElzinoTab.CALLS },
+                                        icon = {
+                                            Icon(
+                                                if (currentTab == ElzinoTab.CALLS) Icons.Filled.Call else Icons.Outlined.Call,
+                                                contentDescription = stringResource(R.string.nav_calls)
+                                            )
+                                        },
+                                        label = { Text(stringResource(R.string.nav_calls)) },
+                                        modifier = Modifier.testTag("nav_calls"),
+                                    )
+                                    NavigationBarItem(
+                                        selected = currentTab == ElzinoTab.SETTINGS,
+                                        onClick = { currentTab = ElzinoTab.SETTINGS },
+                                        icon = {
+                                            Icon(
+                                                if (currentTab == ElzinoTab.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
+                                                contentDescription = stringResource(R.string.nav_settings)
+                                            )
+                                        },
+                                        label = { Text(stringResource(R.string.nav_settings)) },
+                                        modifier = Modifier.testTag("nav_settings"),
+                                    )
+                                }
+                            }
+                        }
+                    ) { innerPadding ->
                         Column(
                             modifier = Modifier
-                                .width(350.dp)
-                                .fillMaxHeight()
-                                .statusBarsPadding()
+                                .fillMaxSize()
+                                .padding(innerPadding)
                         ) {
-                            AnimatedVisibility(visible = !isOnline) { OfflineStatusBanner() }
+                            AnimatedVisibility(visible = !isOnline) {
+                                OfflineStatusBanner()
+                            }
                             when (currentTab) {
                                 ElzinoTab.CHATS -> ChatsListPane(
                                     chatsState = chatsState,
                                     selectedChatId = selectedChatId,
                                     searchQuery = searchQuery,
                                     starredCount = starredMessages.size,
+                                    stealthMode = stealthMode,
                                     onSearchQueryChange = viewModel::updateSearchQuery,
                                     onSelectChat = { viewModel.selectChat(it) },
                                     onNewChatClick = { showNewChatSheet = true },
@@ -345,172 +518,17 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
                                     onStartCall = viewModel::startCall,
                                 )
 
-                                ElzinoTab.SETTINGS -> Unit
-                            }
-                        }
-
-                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        // Right Detail Pane
-                        val openChat = activeChatItem
-                        if (openChat != null) {
-                            RenderChatRoom(openChat = openChat, showBack = false, modifier = Modifier.weight(1f))
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Lock,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                                        modifier = Modifier.size(56.dp),
-                                    )
-                                    Spacer(Modifier.height(14.dp))
-                                    Text(
-                                        text = "Elzino Encrypted Messenger",
-                                        style = MaterialTheme.typography.titleLarge,
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = "Select a chat, group, status, or call • Powered by Mani\$oft",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            // Compact Handheld Layout
-            val openChat = activeChatItem
-            if (openChat != null) {
-                Scaffold(
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                ) { innerPadding ->
-                    RenderChatRoom(
-                        openChat = openChat,
-                        showBack = true,
-                        modifier = Modifier.padding(innerPadding),
-                    )
-                }
-            } else {
-                Scaffold(
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                    bottomBar = {
-                        Column {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                            ) {
-                                NavigationBarItem(
-                                    selected = currentTab == ElzinoTab.CHATS,
-                                    onClick = { currentTab = ElzinoTab.CHATS },
-                                    icon = {
-                                        Icon(
-                                            if (currentTab == ElzinoTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
-                                            contentDescription = stringResource(R.string.nav_chats)
-                                        )
-                                    },
-                                    label = { Text(stringResource(R.string.nav_chats)) },
-                                    modifier = Modifier.testTag("nav_chats"),
-                                )
-                                NavigationBarItem(
-                                    selected = currentTab == ElzinoTab.UPDATES,
-                                    onClick = { currentTab = ElzinoTab.UPDATES },
-                                    icon = {
-                                        Icon(
-                                            if (currentTab == ElzinoTab.UPDATES) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge,
-                                            contentDescription = stringResource(R.string.nav_updates)
-                                        )
-                                    },
-                                    label = { Text(stringResource(R.string.nav_updates)) },
-                                    modifier = Modifier.testTag("nav_updates"),
-                                )
-                                NavigationBarItem(
-                                    selected = currentTab == ElzinoTab.CALLS,
-                                    onClick = { currentTab = ElzinoTab.CALLS },
-                                    icon = {
-                                        Icon(
-                                            if (currentTab == ElzinoTab.CALLS) Icons.Filled.Call else Icons.Outlined.Call,
-                                            contentDescription = stringResource(R.string.nav_calls)
-                                        )
-                                    },
-                                    label = { Text(stringResource(R.string.nav_calls)) },
-                                    modifier = Modifier.testTag("nav_calls"),
-                                )
-                                NavigationBarItem(
-                                    selected = currentTab == ElzinoTab.SETTINGS,
-                                    onClick = { currentTab = ElzinoTab.SETTINGS },
-                                    icon = {
-                                        Icon(
-                                            if (currentTab == ElzinoTab.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
-                                            contentDescription = stringResource(R.string.nav_settings)
-                                        )
-                                    },
-                                    label = { Text(stringResource(R.string.nav_settings)) },
-                                    modifier = Modifier.testTag("nav_settings"),
+                                ElzinoTab.SETTINGS -> SettingsScreen(
+                                    ownProfile = ownProfile,
+                                    userAccount = userAccount,
+                                    keyFingerprint = viewModel.identityKeys.fingerprint,
+                                    starredCount = starredMessages.size,
+                                    onOpenStarred = { showStarredDialog = true },
+                                    onSaveProfile = viewModel::updateProfile,
+                                    onUpdateAccountSettings = viewModel::updateAccountSettings,
+                                    onSignOutClick = { showSecretPinGate = true },
                                 )
                             }
-                        }
-                    }
-                ) { innerPadding ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) {
-                        AnimatedVisibility(visible = !isOnline) {
-                            OfflineStatusBanner()
-                        }
-                        when (currentTab) {
-                            ElzinoTab.CHATS -> ChatsListPane(
-                                chatsState = chatsState,
-                                selectedChatId = selectedChatId,
-                                searchQuery = searchQuery,
-                                starredCount = starredMessages.size,
-                                onSearchQueryChange = viewModel::updateSearchQuery,
-                                onSelectChat = { viewModel.selectChat(it) },
-                                onNewChatClick = { showNewChatSheet = true },
-                                onOpenStarred = { showStarredDialog = true },
-                                onTogglePin = viewModel::togglePinChat,
-                                onToggleMute = viewModel::toggleMuteChat,
-                            )
-
-                            ElzinoTab.UPDATES -> UpdatesScreen(
-                                statusesState = statusesState,
-                                ownProfile = ownProfile,
-                                currentUserId = currentUserId,
-                                isUploading = isSendingMedia,
-                                onPostTextStatus = viewModel::postTextStatus,
-                                onPostImageStatus = viewModel::postImageStatus,
-                                onMarkStatusViewed = viewModel::markStatusViewed,
-                                onDeleteStatus = viewModel::deleteStatus,
-                            )
-
-                            ElzinoTab.CALLS -> CallsScreen(
-                                callsState = callsState,
-                                directoryState = directoryState,
-                                currentUserId = currentUserId,
-                                onStartCall = viewModel::startCall,
-                            )
-
-                            ElzinoTab.SETTINGS -> SettingsScreen(
-                                ownProfile = ownProfile,
-                                userAccount = userAccount,
-                                keyFingerprint = viewModel.identityKeys.fingerprint,
-                                starredCount = starredMessages.size,
-                                onOpenStarred = { showStarredDialog = true },
-                                onSaveProfile = viewModel::updateProfile,
-                                onUpdateAccountSettings = viewModel::updateAccountSettings,
-                                onSignOutClick = performSignOut,
-                            )
                         }
                     }
                 }
@@ -518,7 +536,6 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
         }
     }
 
-    // New Direct Chat or E2EE Group Modal Sheet
     if (showNewChatSheet) {
         NewChatAndGroupSheet(
             directoryState = directoryState,
@@ -531,11 +548,13 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
                 viewModel.createGroupChat(name, color, members)
                 currentTab = ElzinoTab.CHATS
             },
+            onAddLocalContact = { name, handle ->
+                viewModel.addLocalContact(name, handle, "Encrypted Elzino Contact", (contactsOnly.size + 1) % 8)
+            },
             onDismiss = { showNewChatSheet = false },
         )
     }
 
-    // Starred Messages Dialog
     if (showStarredDialog) {
         StarredMessagesDialog(
             starredMessages = starredMessages,
@@ -548,7 +567,34 @@ private fun AuthenticatedElzinoShell(currentUserId: String) {
         )
     }
 
-    // Real-Time Active Voice/Video Call Overlay
+    if (showSecretPinGate) {
+        SecretPinGateDialog(
+            expectedPin = userAccount?.secretPin ?: "2025",
+            onUnlocked = {
+                showSecretPinGate = false
+                showSecretPanel = true
+            },
+            onDismiss = { showSecretPinGate = false },
+        )
+    }
+
+    if (showSecretPanel) {
+        ManisoftSecretPanelDialog(
+            userAccount = userAccount,
+            keyFingerprint = viewModel.identityKeys.fingerprint,
+            vaultStats = vaultStats,
+            contacts = contactsOnly,
+            rawCipherRecords = rawCipherRecords,
+            onAddContact = viewModel::addLocalContact,
+            onToggleContactOnline = viewModel::toggleContactOnline,
+            onSendTestMessageFromPeer = viewModel::sendEncryptedMessageFromPeer,
+            onTriggerIncomingCall = viewModel::triggerIncomingCallFromPeer,
+            onSaveSecretSettings = viewModel::updateSecretPanelSettings,
+            onPurgeVault = { viewModel.purgeAllVaultData {} },
+            onDismiss = { showSecretPanel = false },
+        )
+    }
+
     val callSession = activeCallSession
     if (callSession != null) {
         ActiveCallOverlay(

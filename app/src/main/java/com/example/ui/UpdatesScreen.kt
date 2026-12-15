@@ -429,9 +429,9 @@ private fun StatusRow(
                 )
                 Text(
                     text = if (status.statusType == "image") {
-                        "Photo story • ${formatMessageTime(status.createdAt)}"
+                        "Photo story • ${formatMessageTime(status.createdAtMs)}"
                     } else {
-                        "${status.text.take(40)} • ${formatMessageTime(status.createdAt)}"
+                        "${status.text.take(40)} • ${formatMessageTime(status.createdAtMs)}"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -623,7 +623,7 @@ private fun StatusStoryViewerDialog(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = formatMessageTime(status.createdAt),
+                            text = formatMessageTime(status.createdAtMs),
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.8f),
                         )

@@ -2,8 +2,8 @@
     <string name="app_name">Elzino</string>
     <string name="brand_powered_by">Powered by Mani$oft</string>
     <string name="brand_tagline">Private real-time messaging crafted for Elo Zino</string>
-    <string name="action_sign_in_google">Sign in with Google</string>
-    <string name="action_sign_out">Sign out</string>
+    <string name="action_launch_elzino">Unlock Elzino Vault</string>
+    <string name="action_sign_out">Lock &amp; Reset Vault</string>
     <string name="nav_chats">Chats</string>
     <string name="nav_updates">Updates</string>
     <string name="nav_calls">Calls</string>
