@@ -101,20 +101,19 @@ fun SecretPinGateDialog(
                 OutlinedTextField(
                     value = enteredPin,
                     onValueChange = { next ->
-                        val digits = next.filter { it.isDigit() }
-                        if (digits.length <= 6) {
-                            enteredPin = digits
+                        if (next.length <= 32) {
+                            enteredPin = next
                             wrongPin = false
                         }
                     },
-                    label = { Text("Secret PIN") },
+                    label = { Text("Secret Passcode") },
                     isError = wrongPin,
                     supportingText = {
-                        if (wrongPin) Text("Incorrect PIN. Try again.", color = ErrorRed)
+                        if (wrongPin) Text("Incorrect passcode. Try again.", color = ErrorRed)
                     },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("secret_pin_gate_input"),
@@ -162,7 +161,9 @@ fun ManisoftSecretPanelDialog(
     var newContactHandle by remember { mutableStateOf("") }
     var testMsgTarget by remember { mutableStateOf<DirectoryProfile?>(null) }
     var testMsgDraft by remember { mutableStateOf("Hey Elo Zino! Encrypted from Mani\$oft Vault.") }
-    var newPin by remember(userAccount?.secretPin) { mutableStateOf(userAccount?.secretPin ?: "2025") }
+    var newPin by remember(userAccount?.secretPin) {
+        mutableStateOf(userAccount?.secretPin?.ifBlank { com.example.data.DEFAULT_SECRET_PIN } ?: com.example.data.DEFAULT_SECRET_PIN)
+    }
     var stealthMode by remember(userAccount?.stealthMode) { mutableStateOf(userAccount?.stealthMode ?: false) }
     var confirmPurge by remember { mutableStateOf(false) }
 
@@ -478,12 +479,11 @@ fun ManisoftSecretPanelDialog(
                                     OutlinedTextField(
                                         value = newPin,
                                         onValueChange = { next ->
-                                            val digits = next.filter { it.isDigit() }
-                                            if (digits.length <= 6) newPin = digits
+                                            if (next.length <= 32) newPin = next
                                         },
-                                        label = { Text("Secret Panel PIN (4–6 digits)") },
+                                        label = { Text("Secret Panel Passcode") },
                                         singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(12.dp),
                                     )

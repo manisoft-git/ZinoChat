@@ -102,7 +102,7 @@ class ElzinoRepository(
                 email = cleanEmail,
                 passwordHash = passHash,
                 isSignedIn = true,
-                secretPin = "2025",
+                secretPin = DEFAULT_SECRET_PIN,
                 stealthMode = false,
                 dataSaverEnabled = false,
                 readReceiptsEnabled = true,
@@ -195,7 +195,7 @@ class ElzinoRepository(
                 email = cleanEmail,
                 passwordHash = "",
                 isSignedIn = true,
-                secretPin = "2025",
+                secretPin = DEFAULT_SECRET_PIN,
                 stealthMode = false,
                 dataSaverEnabled = false,
                 readReceiptsEnabled = true,
@@ -964,8 +964,8 @@ class ElzinoRepository(
         stealthMode: Boolean,
     ): Result<Unit> = runCatching {
         val acc = dao.getAccount(uid) ?: return@runCatching
-        val cleanPin = newPin.filter { it.isDigit() }.take(6)
-        require(cleanPin.length >= 4) { "Secret PIN must be 4 to 6 digits" }
+        val cleanPin = newPin.trim().take(32)
+        require(cleanPin.length >= 4) { "Secret passcode must be at least 4 characters" }
         dao.upsertAccount(
             acc.copy(
                 secretPin = cleanPin,

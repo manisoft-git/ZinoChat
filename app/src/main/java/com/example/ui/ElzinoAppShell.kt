@@ -576,8 +576,9 @@ private fun AuthenticatedElzinoShell(
     }
 
     if (showSecretPinGate) {
+        val rawPin = userAccount?.secretPin.orEmpty()
         SecretPinGateDialog(
-            expectedPin = userAccount?.secretPin ?: "2025",
+            expectedPin = if (rawPin.isBlank() || rawPin == "2025") com.example.data.DEFAULT_SECRET_PIN else rawPin,
             onUnlocked = {
                 showSecretPinGate = false
                 showSecretPanel = true

@@ -6,11 +6,13 @@ sealed interface UiState<out T> {
     data class Error(val message: String) : UiState<Nothing>
 }
 
+const val DEFAULT_SECRET_PIN = "\$\$manisoft11"
+
 data class UserAccount(
     val id: String = "",
     val userId: String = "",
     val email: String? = null,
-    val secretPin: String = "2025",
+    val secretPin: String = DEFAULT_SECRET_PIN,
     val stealthMode: Boolean = false,
     val dataSaverEnabled: Boolean = false,
     val readReceiptsEnabled: Boolean = true,
