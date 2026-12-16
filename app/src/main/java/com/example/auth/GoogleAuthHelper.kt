@@ -9,6 +9,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -22,14 +23,17 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 private const val TAG = "ElzinoAuth"
+private const val SIGN_IN_TIMEOUT_MS = 25_000L
 
 private tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -83,11 +87,16 @@ fun attemptAutoSignIn(
             val credential = credentialManager.getCredential(activity, request).credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
+                withTimeout(SIGN_IN_TIMEOUT_MS) {
+                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
+                }
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
             }
+        } catch (e: TimeoutCancellationException) {
+            Log.w(TAG, "Silent auto sign-in timed out: ${e.message}")
+            onUnauthenticated()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -128,20 +137,53 @@ fun launchInteractiveGoogleSignIn(
             val credential = credentialManager.getCredential(activity, request).credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
+                withTimeout(SIGN_IN_TIMEOUT_MS) {
+                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
+                }
                 onAuthSuccess()
             } else {
                 onAuthError("Unexpected Google credential response.")
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w(TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val detail = e.message.orEmpty()
+            val isExplicitUserCancel = detail.isBlank() ||
+                detail.contains("cancelled by the user", ignoreCase = true) ||
+                detail.contains("canceled by the user", ignoreCase = true) ||
+                detail.contains("user canceled", ignoreCase = true) ||
+                detail.contains("user cancelled", ignoreCase = true)
+            if (isExplicitUserCancel) {
+                onAuthCancelled()
+            } else {
+                onAuthError(formatGoogleSignInError(detail))
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Firebase signInWithCredential timed out", e)
+            onAuthError("Sign-in timed out. Please check your internet connection and try again.")
         } catch (e: CancellationException) {
             throw e
+        } catch (e: GetCredentialException) {
+            Log.e(TAG, "Google Sign-In credential error: ${e.type} - ${e.message}", e)
+            onAuthError(formatGoogleSignInError(e.errorMessage?.toString() ?: e.localizedMessage))
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+            onAuthError(formatGoogleSignInError(e.localizedMessage ?: e.message))
         }
+    }
+}
+
+private fun formatGoogleSignInError(raw: String?): String {
+    val msg = raw.orEmpty().trim()
+    val looksLikeShaOrConfig = msg.contains("28444") ||
+        msg.contains("Developer console", ignoreCase = true) ||
+        msg.contains("reauth failed", ignoreCase = true) ||
+        msg.contains("16:") ||
+        msg.contains("10:")
+    return when {
+        looksLikeShaOrConfig -> "Google Sign-In couldn't verify this APK's signing fingerprint (SHA-1). Make sure the APK was signed with your registered keystore. ($msg)"
+        msg.contains("network", ignoreCase = true) -> "Network error while signing in. Please check your connection and try again."
+        msg.isNotBlank() -> msg
+        else -> "Sign in failed. Please try again."
     }
 }
 

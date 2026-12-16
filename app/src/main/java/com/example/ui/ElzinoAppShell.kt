@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -63,7 +64,6 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.auth.attemptAutoSignIn
-import com.example.auth.authStateFlow
 import com.example.auth.signOutFromElzino
 import com.example.crypto.ElzinoCryptoManager
 import com.example.data.ChatListItem
@@ -75,6 +75,7 @@ import com.example.data.UiState
 import com.example.data.VoiceNoteManager
 import com.example.viewmodel.ElzinoViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
@@ -97,8 +98,19 @@ fun ElzinoRoot() {
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val auth = remember { Firebase.auth }
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    var currentUser by remember { mutableStateOf(auth.currentUser) }
     var checkingAutoSignIn by remember { mutableStateOf(auth.currentUser == null) }
+
+    DisposableEffect(auth) {
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUser = firebaseAuth.currentUser
+            if (firebaseAuth.currentUser != null) {
+                checkingAutoSignIn = false
+            }
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
 
     LaunchedEffect(Unit) {
         if (auth.currentUser == null) {
@@ -106,10 +118,14 @@ fun ElzinoRoot() {
                 context = context,
                 credentialManager = credentialManager,
                 scope = scope,
-                onAuthSuccess = { checkingAutoSignIn = false },
+                onAuthSuccess = {
+                    currentUser = auth.currentUser
+                    checkingAutoSignIn = false
+                },
                 onUnauthenticated = { checkingAutoSignIn = false },
             )
         } else {
+            currentUser = auth.currentUser
             checkingAutoSignIn = false
         }
     }
@@ -125,6 +141,7 @@ fun ElzinoRoot() {
                             credentialManager = credentialManager,
                             scope = scope,
                             beforeSignOut = preCleanup,
+                            onSignOutComplete = { currentUser = null },
                         )
                     },
                 )
@@ -142,7 +159,7 @@ fun ElzinoRoot() {
         }
         else -> {
             AuthScreen(
-                onAuthSuccess = { /* AuthStateListener automatically transitions to AuthenticatedElzinoShell */ },
+                onAuthSuccess = { currentUser = auth.currentUser },
             )
         }
     }
