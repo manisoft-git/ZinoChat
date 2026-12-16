@@ -53,7 +53,8 @@ class ElzinoViewModel(
     val currentUserId: String,
 ) : ViewModel() {
 
-    val identityKeys: IdentityKeyBundle = cryptoManager.getOrCreateIdentityKeys(currentUserId)
+    private val _identityKeys = MutableStateFlow(cryptoManager.getOrCreateIdentityKeys(currentUserId))
+    val identityKeys: StateFlow<IdentityKeyBundle> = _identityKeys.asStateFlow()
 
     private val _selectedChatId = MutableStateFlow<String?>(null)
     val selectedChatId: StateFlow<String?> = _selectedChatId.asStateFlow()
@@ -83,7 +84,10 @@ class ElzinoViewModel(
 
     init {
         viewModelScope.launch {
-            repository.bootstrapAuthenticatedUser(identityKeys, cryptoManager)
+            repository.bootstrapAuthenticatedUser(_identityKeys.value, cryptoManager)
+                .onSuccess { resolvedKeys ->
+                    _identityKeys.value = resolvedKeys
+                }
                 .onFailure { Log.w(TAG, "Bootstrap warning: ${it.localizedMessage}") }
         }
     }
@@ -145,12 +149,13 @@ class ElzinoViewModel(
         repository.observeChats(currentUserId),
         directoryState,
         userAccount,
-    ) { threads, dirState, account ->
+        _identityKeys,
+    ) { threads, dirState, account, keys ->
         val directoryByUid = (dirState as? UiState.Success)?.data?.associateBy { it.userId }.orEmpty()
         val pinnedSet = account?.pinnedChatIds?.toSet().orEmpty()
         val mutedSet = account?.mutedChatIds?.toSet().orEmpty()
         threads.map { thread ->
-            mapThreadToChatListItem(thread, directoryByUid, pinnedSet, mutedSet)
+            mapThreadToChatListItem(thread, directoryByUid, pinnedSet, mutedSet, keys)
         }.sortedWith(
             compareByDescending<ChatListItem> { it.isPinned }
                 .thenByDescending { it.thread.lastMessageAtMs }
@@ -186,12 +191,14 @@ class ElzinoViewModel(
         else (state as? UiState.Success)?.data?.firstOrNull { it.thread.id == chatId }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
 
-    val activeMessagesState: StateFlow<UiState<List<DecryptedMessage>>> = activeChatItem
-        .flatMapLatest { chatItem ->
+    val activeMessagesState: StateFlow<UiState<List<DecryptedMessage>>> = combine(
+        activeChatItem,
+        _identityKeys,
+    ) { chatItem, keys -> chatItem to keys }
+        .flatMapLatest { (chatItem, keys) ->
             if (chatItem == null) {
                 flowOf(UiState.Success(emptyList()))
             } else {
-                val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey)
                 val disappearingSec = chatItem.disappearingSeconds
                 repository.observeMessages(chatItem.thread.id, currentUserId)
                     .map<_, UiState<List<DecryptedMessage>>> { items ->
@@ -238,19 +245,27 @@ class ElzinoViewModel(
                                     createdAtMs = msg.createdAtMs,
                                 )
                             } else {
-                                val effectiveKey = sessionKey ?: cryptoManager.deriveSessionKey(
-                                    identityKeys.keyPair.private,
-                                    msg.senderPublicKey,
-                                    msg.chatId
+                                val candidates = buildCandidateSessionKeys(
+                                    thread = chatItem.thread,
+                                    livePeerPublicKey = chatItem.peerPublicKey,
+                                    messageSenderPublicKey = msg.senderPublicKey,
+                                    keys = keys,
                                 )
-                                val decryptedText = effectiveKey?.let {
-                                    cryptoManager.decryptText(msg.ciphertext, msg.iv, it)
+                                var winningKey: SecretKey? = null
+                                var decryptedText: String? = null
+                                for (candidate in candidates) {
+                                    val attempt = cryptoManager.decryptText(msg.ciphertext, msg.iv, candidate)
+                                    if (attempt != null) {
+                                        winningKey = candidate
+                                        decryptedText = attempt
+                                        break
+                                    }
                                 }
                                 val decryptedReply = if (
                                     !msg.replyToCiphertext.isNullOrBlank() &&
                                     !msg.replyToIv.isNullOrBlank()
                                 ) {
-                                    effectiveKey?.let {
+                                    winningKey?.let {
                                         cryptoManager.decryptText(msg.replyToCiphertext, msg.replyToIv, it)
                                     }
                                 } else null
@@ -258,7 +273,7 @@ class ElzinoViewModel(
                                     !msg.mediaCiphertext.isNullOrBlank() &&
                                     !msg.mediaIv.isNullOrBlank()
                                 ) {
-                                    effectiveKey?.let {
+                                    winningKey?.let {
                                         cryptoManager.decryptBytes(msg.mediaCiphertext, msg.mediaIv, it)
                                     }
                                 } else null
@@ -329,8 +344,9 @@ class ElzinoViewModel(
 
     fun openDirectChat(peer: DirectoryProfile) {
         val me = ownProfile.value ?: return
+        val activeMe = me.copy(publicKey = _identityKeys.value.publicKeyBase64)
         viewModelScope.launch {
-            repository.startOrGetDirectChat(me, peer)
+            repository.startOrGetDirectChat(activeMe, peer)
                 .onSuccess { _selectedChatId.value = it.id }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not open chat" }
         }
@@ -338,8 +354,10 @@ class ElzinoViewModel(
 
     fun createGroupChat(groupName: String, groupColor: Int, members: List<DirectoryProfile>) {
         val me = ownProfile.value ?: return
+        val keys = _identityKeys.value
+        val activeMe = me.copy(publicKey = keys.publicKeyBase64)
         viewModelScope.launch {
-            repository.createGroupChat(groupName, groupColor, me, members, identityKeys, cryptoManager)
+            repository.createGroupChat(groupName, groupColor, activeMe, members, keys, cryptoManager)
                 .onSuccess { chat ->
                     _selectedChatId.value = chat.id
                     _statusBanner.value = "Group \"${chat.groupName}\" created"
@@ -357,26 +375,30 @@ class ElzinoViewModel(
         forwarded: Boolean = false,
     ) {
         val me = ownProfile.value ?: return
-        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey) ?: run {
+        val keys = _identityKeys.value
+        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys) ?: run {
             _statusBanner.value = "Unable to establish secure session."
             return
         }
         viewModelScope.launch {
-            repository.sendEncryptedText(chatItem.thread, me, plaintext, sessionKey, cryptoManager, replyTo, forwarded)
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to send message" }
+            repository.sendEncryptedText(
+                chatItem.thread, me, plaintext, sessionKey, cryptoManager, replyTo, forwarded, keys.publicKeyBase64
+            ).onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to send message" }
         }
     }
 
     fun sendPhotoFromUri(chatItem: ChatListItem, uri: Uri, caption: String, replyTo: ReplyContext? = null) {
         val me = ownProfile.value ?: return
-        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey) ?: return
+        val keys = _identityKeys.value
+        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys) ?: return
         val dataSaver = userAccount.value?.dataSaverEnabled ?: false
         viewModelScope.launch {
             _isSendingMedia.value = true
             mediaProcessor.prepareFromUri(uri, dataSaver)
                 .onSuccess { media ->
-                    repository.sendEncryptedImage(chatItem.thread, me, media, caption, sessionKey, cryptoManager, replyTo)
-                        .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to send photo" }
+                    repository.sendEncryptedImage(
+                        chatItem.thread, me, media, caption, sessionKey, cryptoManager, replyTo, keys.publicKeyBase64
+                    ).onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to send photo" }
                 }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not process photo" }
             _isSendingMedia.value = false
@@ -385,14 +407,16 @@ class ElzinoViewModel(
 
     fun sendPhotoFromBitmap(chatItem: ChatListItem, bitmap: Bitmap, caption: String, replyTo: ReplyContext? = null) {
         val me = ownProfile.value ?: return
-        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey) ?: return
+        val keys = _identityKeys.value
+        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys) ?: return
         val dataSaver = userAccount.value?.dataSaverEnabled ?: false
         viewModelScope.launch {
             _isSendingMedia.value = true
             mediaProcessor.prepareFromBitmap(bitmap, dataSaver)
                 .onSuccess { media ->
-                    repository.sendEncryptedImage(chatItem.thread, me, media, caption, sessionKey, cryptoManager, replyTo)
-                        .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to send photo" }
+                    repository.sendEncryptedImage(
+                        chatItem.thread, me, media, caption, sessionKey, cryptoManager, replyTo, keys.publicKeyBase64
+                    ).onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to send photo" }
                 }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not process photo" }
             _isSendingMedia.value = false
@@ -401,13 +425,15 @@ class ElzinoViewModel(
 
     fun sendDocumentFromUri(chatItem: ChatListItem, uri: Uri, replyTo: ReplyContext? = null) {
         val me = ownProfile.value ?: return
-        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey) ?: return
+        val keys = _identityKeys.value
+        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys) ?: return
         viewModelScope.launch {
             _isSendingMedia.value = true
             mediaProcessor.prepareDocumentFromUri(uri)
                 .onSuccess { doc ->
-                    repository.sendEncryptedDocument(chatItem.thread, me, doc, sessionKey, cryptoManager, replyTo)
-                        .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to attach file" }
+                    repository.sendEncryptedDocument(
+                        chatItem.thread, me, doc, sessionKey, cryptoManager, replyTo, keys.publicKeyBase64
+                    ).onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to attach file" }
                 }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not read file" }
             _isSendingMedia.value = false
@@ -453,14 +479,16 @@ class ElzinoViewModel(
         _isRecordingVoice.value = false
         _recordingSeconds.value = 0
         val me = ownProfile.value ?: return
-        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey) ?: return
+        val keys = _identityKeys.value
+        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys) ?: return
 
         voiceNoteManager.stopAndReadRecording()
             .onSuccess { voiceNote ->
                 viewModelScope.launch {
                     _isSendingMedia.value = true
-                    repository.sendEncryptedVoiceNote(chatItem.thread, me, voiceNote, sessionKey, cryptoManager, replyTo)
-                        .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to send voice note" }
+                    repository.sendEncryptedVoiceNote(
+                        chatItem.thread, me, voiceNote, sessionKey, cryptoManager, replyTo, keys.publicKeyBase64
+                    ).onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to send voice note" }
                     _isSendingMedia.value = false
                 }
             }
@@ -486,7 +514,7 @@ class ElzinoViewModel(
     }
 
     fun editMessage(chatItem: ChatListItem, messageId: String, newPlaintext: String) {
-        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey) ?: return
+        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, _identityKeys.value) ?: return
         viewModelScope.launch {
             repository.editTextMessage(chatItem.thread.id, messageId, newPlaintext, sessionKey, cryptoManager)
                 .onSuccess { _statusBanner.value = "Message edited" }
@@ -671,20 +699,45 @@ class ElzinoViewModel(
     }
 
     fun getSafetyNumber(chatItem: ChatListItem): List<String> {
-        return cryptoManager.computeSafetyNumber(identityKeys.publicKeyBase64, chatItem.peerPublicKey)
+        return cryptoManager.computeSafetyNumber(_identityKeys.value.publicKeyBase64, chatItem.peerPublicKey)
     }
 
-    private fun resolveSessionKey(thread: ChatThread, peerPublicKey: String): SecretKey? {
+    private fun resolveSessionKey(
+        thread: ChatThread,
+        peerPublicKey: String,
+        keys: IdentityKeyBundle = _identityKeys.value,
+    ): SecretKey? {
         if (thread.chatType == "group") {
             val wrapped = thread.encryptedGroupKeys?.get(currentUserId) ?: return null
             return cryptoManager.unwrapGroupKey(
                 wrappedEntry = wrapped,
-                myPrivateKey = identityKeys.keyPair.private,
+                myPrivateKey = keys.keyPair.private,
                 creatorPublicKeyBase64 = thread.creatorPublicKey,
                 chatId = thread.id,
             )
         }
-        return cryptoManager.deriveSessionKey(identityKeys.keyPair.private, peerPublicKey, thread.id)
+        return cryptoManager.deriveSessionKey(keys.keyPair.private, peerPublicKey, thread.id)
+    }
+
+    private fun buildCandidateSessionKeys(
+        thread: ChatThread,
+        livePeerPublicKey: String,
+        messageSenderPublicKey: String,
+        keys: IdentityKeyBundle,
+    ): List<SecretKey> {
+        if (thread.chatType == "group") {
+            return listOfNotNull(resolveSessionKey(thread, livePeerPublicKey, keys))
+        }
+        val candidatePubKeys = linkedSetOf<String>()
+        if (livePeerPublicKey.isNotBlank()) candidatePubKeys.add(livePeerPublicKey)
+        if (messageSenderPublicKey.isNotBlank()) candidatePubKeys.add(messageSenderPublicKey)
+        if (thread.peerPublicKey.isNotBlank()) candidatePubKeys.add(thread.peerPublicKey)
+        if (thread.creatorPublicKey.isNotBlank()) candidatePubKeys.add(thread.creatorPublicKey)
+        if (thread.chatType == "vault") candidatePubKeys.add(keys.publicKeyBase64)
+
+        return candidatePubKeys.mapNotNull { pub ->
+            cryptoManager.deriveSessionKey(keys.keyPair.private, pub, thread.id)
+        }
     }
 
     private fun mapThreadToChatListItem(
@@ -692,6 +745,7 @@ class ElzinoViewModel(
         directoryByUid: Map<String, DirectoryProfile>,
         pinnedSet: Set<String>,
         mutedSet: Set<String>,
+        keys: IdentityKeyBundle,
     ): ChatListItem {
         val isVault = thread.chatType == "vault"
         val isGroup = thread.chatType == "group"
@@ -709,7 +763,7 @@ class ElzinoViewModel(
             else -> thread.creatorName
         }
         val peerPublicKey = when {
-            isVault -> identityKeys.publicKeyBase64
+            isVault -> keys.publicKeyBase64
             isGroup -> thread.creatorPublicKey
             livePeerProfile != null && livePeerProfile.publicKey.isNotBlank() -> livePeerProfile.publicKey
             thread.creatorUid == currentUserId -> thread.peerPublicKey
@@ -719,8 +773,10 @@ class ElzinoViewModel(
             thread.lastMessageType == "none" || thread.lastCiphertext.isBlank() ->
                 "Start messaging"
             else -> {
-                val key = resolveSessionKey(thread, peerPublicKey)
-                val plain = key?.let { cryptoManager.decryptText(thread.lastCiphertext, thread.lastIv, it) }
+                val candidates = buildCandidateSessionKeys(thread, peerPublicKey, "", keys)
+                val plain = candidates.firstNotNullOfOrNull { key ->
+                    cryptoManager.decryptText(thread.lastCiphertext, thread.lastIv, key)
+                }
                 when {
                     plain != null -> plain
                     thread.lastMessageType == "image" -> "Photo"

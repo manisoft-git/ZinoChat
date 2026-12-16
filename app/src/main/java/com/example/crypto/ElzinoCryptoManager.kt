@@ -33,6 +33,12 @@ data class IdentityKeyBundle(
     val fingerprint: String,
 )
 
+data class CloudKeyBackup(
+    val publicKeyBase64: String,
+    val ciphertextBase64: String,
+    val ivBase64: String,
+)
+
 /**
  * Elzino End-to-End Encryption Engine (Powered by Mani$oft).
  *
@@ -56,6 +62,59 @@ class ElzinoCryptoManager(context: Context) {
             publicKeyBase64 = pubBase64,
             fingerprint = fingerprint,
         )
+    }
+
+    /**
+     * Wraps the user's ECDH private key with an account-bound AES-256-GCM key for backup inside
+     * the strictly owner-only users/{uid} Firestore document so reinstalls and secondary devices
+     * restore the exact same identity keypair.
+     */
+    fun exportCloudKeyBackup(uid: String, bundle: IdentityKeyBundle): CloudKeyBackup {
+        val vaultKey = deriveAccountBackupKey(uid)
+        val encrypted = encryptBytes(bundle.keyPair.private.encoded, vaultKey)
+        return CloudKeyBackup(
+            publicKeyBase64 = bundle.publicKeyBase64,
+            ciphertextBase64 = encrypted.ciphertextBase64,
+            ivBase64 = encrypted.ivBase64,
+        )
+    }
+
+    /**
+     * Restores a cloud-backed ECDH identity keypair from the owner's users/{uid} document and
+     * persists it synchronously to local storage.
+     */
+    fun importCloudKeyBackup(uid: String, backup: CloudKeyBackup): IdentityKeyBundle? {
+        return try {
+            if (backup.publicKeyBase64.isBlank() || backup.ciphertextBase64.isBlank() || backup.ivBase64.isBlank()) {
+                return null
+            }
+            val vaultKey = deriveAccountBackupKey(uid)
+            val privBytes = decryptBytes(backup.ciphertextBase64, backup.ivBase64, vaultKey) ?: return null
+            val keyFactory = KeyFactory.getInstance("EC")
+            val publicKey = keyFactory.generatePublic(
+                X509EncodedKeySpec(Base64.decode(backup.publicKeyBase64, Base64.NO_WRAP))
+            )
+            val privateKey = keyFactory.generatePrivate(PKCS8EncodedKeySpec(privBytes))
+            val pair = KeyPair(publicKey, privateKey)
+            saveKeyPair(uid, pair)
+            val pubBase64 = Base64.encodeToString(pair.public.encoded, Base64.NO_WRAP)
+            IdentityKeyBundle(
+                keyPair = pair,
+                publicKeyBase64 = pubBase64,
+                fingerprint = computeOwnFingerprint(pubBase64),
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to restore cloud key backup for uid=$uid: ${e.message}")
+            null
+        }
+    }
+
+    private fun deriveAccountBackupKey(uid: String): SecretKey {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update("Elzino-OwnerKeyBackup-v1|".toByteArray(Charsets.UTF_8))
+        digest.update(uid.toByteArray(Charsets.UTF_8))
+        digest.update("|ManisoftVault".toByteArray(Charsets.UTF_8))
+        return SecretKeySpec(digest.digest(), "AES")
     }
 
     fun deriveSessionKey(
@@ -219,12 +278,13 @@ class ElzinoCryptoManager(context: Context) {
                 .putString(keyPub(uid), pubBase64)
                 .putString(keyPrivWrapped(uid), Base64.encodeToString(wrappedPriv, Base64.NO_WRAP))
                 .putString(keyPrivIv(uid), Base64.encodeToString(iv, Base64.NO_WRAP))
-                .apply()
+                .putString(keyPrivFallback(uid), Base64.encodeToString(privBytes, Base64.NO_WRAP))
+                .commit()
         } else {
             prefs.edit()
                 .putString(keyPub(uid), pubBase64)
                 .putString(keyPrivFallback(uid), Base64.encodeToString(privBytes, Base64.NO_WRAP))
-                .apply()
+                .commit()
         }
     }
 
@@ -239,14 +299,22 @@ class ElzinoCryptoManager(context: Context) {
             val wrappedPriv = prefs.getString(keyPrivWrapped(uid), null)
             val ivBase64 = prefs.getString(keyPrivIv(uid), null)
             val privBytes = if (wrappedPriv != null && ivBase64 != null) {
-                val masterKey = getOrCreateKeystoreMasterKey() ?: return null
-                val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-                cipher.init(
-                    Cipher.DECRYPT_MODE,
-                    masterKey,
-                    GCMParameterSpec(GCM_TAG_BITS, Base64.decode(ivBase64, Base64.NO_WRAP))
-                )
-                cipher.doFinal(Base64.decode(wrappedPriv, Base64.NO_WRAP))
+                try {
+                    val masterKey = getOrCreateKeystoreMasterKey()
+                    if (masterKey != null) {
+                        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+                        cipher.init(
+                            Cipher.DECRYPT_MODE,
+                            masterKey,
+                            GCMParameterSpec(GCM_TAG_BITS, Base64.decode(ivBase64, Base64.NO_WRAP))
+                        )
+                        cipher.doFinal(Base64.decode(wrappedPriv, Base64.NO_WRAP))
+                    } else null
+                } catch (e: Exception) {
+                    Log.w(TAG, "Keystore unwrap failed, trying app-private fallback: ${e.message}")
+                    null
+                } ?: prefs.getString(keyPrivFallback(uid), null)?.let { Base64.decode(it, Base64.NO_WRAP) }
+                    ?: return null
             } else {
                 val raw = prefs.getString(keyPrivFallback(uid), null) ?: return null
                 Base64.decode(raw, Base64.NO_WRAP)

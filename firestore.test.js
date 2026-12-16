@@ -75,10 +75,13 @@ test("UserAccount & StarredMessages: owner succeeds, cross-user & ghost fields f
     })
   );
 
-  // Partial update allowed
+  // Partial update allowed (including owner-only encrypted key backup)
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       stealthMode: true,
+      keyBackupPublic: SAMPLE_PUBKEY,
+      keyBackupCiphertext: "ZW5jcnlwdGVkX3ByaXZfa2V5",
+      keyBackupIv: "MTIzNDU2Nzg5MDEy",
       updatedAt: pastDate(1000),
     })
   );
@@ -125,6 +128,10 @@ test("Directory: discoverable query succeeds, unfiltered list fails, only owner 
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const ts = pastDate(4000);
 
+  // Cold-start bootstrap: owner can check non-existent directory doc; others cannot
+  await assertSucceeds(aliceDb.collection("directory").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("directory").doc(ALICE_UID).get());
+
   await assertSucceeds(
     aliceDb.collection("directory").doc(ALICE_UID).set({
       userId: ALICE_UID,
@@ -157,6 +164,13 @@ test("Chats & EncryptedMessages: participants exchange messages, intruder denied
   const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
   const ts = pastDate(5000);
   const chatId = `dm_${ALICE_UID}_${BOB_UID}`;
+
+  // Cold-start bootstrap: owner can check non-existent vault/DM docs; intruder cannot
+  await assertSucceeds(aliceDb.collection("chats").doc(`vault_${ALICE_UID}`).get());
+  await assertSucceeds(aliceDb.collection("chats").doc(chatId).get());
+  await assertSucceeds(bobDb.collection("chats").doc(chatId).get());
+  await assertFails(eveDb.collection("chats").doc(`vault_${ALICE_UID}`).get());
+  await assertFails(eveDb.collection("chats").doc(chatId).get());
 
   await assertSucceeds(
     aliceDb.collection("chats").doc(chatId).set({

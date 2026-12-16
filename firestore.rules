@@ -43,6 +43,9 @@ service cloud.firestore {
              data.readReceiptsEnabled is bool &&
              isBoundedStringList(data.pinnedChatIds, 100) &&
              isBoundedStringList(data.mutedChatIds, 200) &&
+             (!('keyBackupPublic' in data) || data.keyBackupPublic == null || (data.keyBackupPublic is string && data.keyBackupPublic.size() <= 512)) &&
+             (!('keyBackupCiphertext' in data) || data.keyBackupCiphertext == null || (data.keyBackupCiphertext is string && data.keyBackupCiphertext.size() <= 1024)) &&
+             (!('keyBackupIv' in data) || data.keyBackupIv == null || (data.keyBackupIv is string && data.keyBackupIv.size() <= 128)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -163,7 +166,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'secretPin', 'stealthMode', 'dataSaverEnabled', 'readReceiptsEnabled', 'pinnedChatIds', 'mutedChatIds', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'email', 'secretPin', 'stealthMode', 'dataSaverEnabled', 'readReceiptsEnabled', 'pinnedChatIds', 'mutedChatIds', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'secretPin', 'stealthMode', 'dataSaverEnabled', 'readReceiptsEnabled', 'pinnedChatIds', 'mutedChatIds', 'keyBackupPublic', 'keyBackupCiphertext', 'keyBackupIv', 'createdAt', 'updatedAt']) &&
                        isValidUserAccount(incoming());
 
       allow update: if isSignedIn() &&
@@ -172,7 +175,7 @@ service cloud.firestore {
                        isValidUserAccount(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'secretPin', 'stealthMode', 'dataSaverEnabled', 'readReceiptsEnabled', 'pinnedChatIds', 'mutedChatIds', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'secretPin', 'stealthMode', 'dataSaverEnabled', 'readReceiptsEnabled', 'pinnedChatIds', 'mutedChatIds', 'keyBackupPublic', 'keyBackupCiphertext', 'keyBackupIv', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
 
@@ -202,7 +205,10 @@ service cloud.firestore {
 
     // --- 2. Public PII-Free Directory Profiles ---
     match /directory/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (existing().discoverable == true || request.auth.uid == userId);
+      allow get: if isSignedIn() && isValidId(userId) && (
+        request.auth.uid == userId ||
+        (resource != null && existing().discoverable == true)
+      );
       allow list: if isSignedIn() && (existing().discoverable == true || existing().userId == request.auth.uid);
 
       allow create: if isSignedIn() &&
@@ -226,7 +232,13 @@ service cloud.firestore {
 
     // --- 3. Participant-Isolated Chat Threads & Encrypted Messages ---
     match /chats/{chatId} {
-      allow get: if isSignedIn() && isValidId(chatId) && request.auth.uid in existing().participantUids;
+      allow get: if isSignedIn() && isValidId(chatId) && (
+        (resource == null && (
+          chatId == ('vault_' + request.auth.uid) ||
+          (isValidId(request.auth.uid) && chatId.matches('^dm_(' + request.auth.uid + '_.*|.*_' + request.auth.uid + ')$'))
+        )) ||
+        (resource != null && request.auth.uid in existing().participantUids)
+      );
       allow list: if isSignedIn() && request.auth.uid in existing().participantUids;
 
       allow create: if isSignedIn() &&
@@ -259,7 +271,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(chatId) && existing().creatorUid == request.auth.uid;
 
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && request.auth.uid in existing().participantUids;
+        allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && resource != null && request.auth.uid in existing().participantUids;
         allow list: if isSignedIn() && request.auth.uid in existing().participantUids;
 
         allow create: if isSignedIn() &&
@@ -309,7 +321,7 @@ service cloud.firestore {
 
     // --- 4. 24-Hour Status Updates ---
     match /statuses/{statusId} {
-      allow get: if isSignedIn() && isValidId(statusId) && (existing().discoverable == true || existing().userId == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(statusId) && resource != null && (existing().discoverable == true || existing().userId == request.auth.uid);
       allow list: if isSignedIn() && (existing().discoverable == true || existing().userId == request.auth.uid);
 
       allow create: if isSignedIn() &&
@@ -334,7 +346,7 @@ service cloud.firestore {
 
     // --- 5. Real-Time Voice & Video Call Signaling ---
     match /calls/{callId} {
-      allow get: if isSignedIn() && isValidId(callId) && request.auth.uid in existing().participantUids;
+      allow get: if isSignedIn() && isValidId(callId) && resource != null && request.auth.uid in existing().participantUids;
       allow list: if isSignedIn() && request.auth.uid in existing().participantUids;
 
       allow create: if isSignedIn() &&

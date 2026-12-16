@@ -26,6 +26,9 @@ data class UserAccount(
     val readReceiptsEnabled: Boolean = true,
     val pinnedChatIds: List<String> = emptyList(),
     val mutedChatIds: List<String> = emptyList(),
+    val keyBackupPublic: String? = null,
+    val keyBackupCiphertext: String? = null,
+    val keyBackupIv: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )

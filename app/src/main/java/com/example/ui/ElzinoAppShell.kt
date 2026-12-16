@@ -212,6 +212,7 @@ private fun AuthenticatedElzinoShell(
     val recordingSeconds by viewModel.recordingSeconds.collectAsStateWithLifecycle()
     val playingVoiceMessageId by viewModel.playingVoiceMessageId.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val identityKeys by viewModel.identityKeys.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(ElzinoTab.CHATS) }
     var showNewChatSheet by remember { mutableStateOf(false) }
@@ -623,7 +624,7 @@ private fun AuthenticatedElzinoShell(
     if (showSecretPanel) {
         ManisoftSecretPanelDialog(
             userAccount = userAccount,
-            keyFingerprint = viewModel.identityKeys.fingerprint,
+            keyFingerprint = identityKeys.fingerprint,
             vaultStats = vaultStats,
             rawCipherRecords = rawCipherRecords,
             onSaveSecretSettings = viewModel::updateSecretPanelSettings,

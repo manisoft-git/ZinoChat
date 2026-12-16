@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.util.Base64
 import com.example.R
+import com.example.crypto.CloudKeyBackup
 import com.example.crypto.ElzinoCryptoManager
 import com.example.crypto.IdentityKeyBundle
 import com.google.firebase.Firebase
@@ -169,7 +170,7 @@ class ElzinoRepository(
     suspend fun bootstrapAuthenticatedUser(
         identityKeys: IdentityKeyBundle,
         cryptoManager: ElzinoCryptoManager,
-    ): Result<Unit> {
+    ): Result<IdentityKeyBundle> {
         val currentUser = auth.currentUser
             ?: return Result.failure(IllegalStateException("Not signed in"))
         val uid = currentUser.uid
@@ -178,7 +179,42 @@ class ElzinoRepository(
             val userRef = db.collection("users").document(uid)
             val userSnap = userRef.get().await()
             val email = currentUser.email?.trim()?.take(120)
-            if (!userSnap.exists()) {
+
+            // Restore cloud-synced ECDH identity keypair if already backed up in owner-only users/{uid}
+            var activeKeys = identityKeys
+            if (userSnap.exists()) {
+                val backupPub = userSnap.getString("keyBackupPublic").orEmpty()
+                val backupCipher = userSnap.getString("keyBackupCiphertext").orEmpty()
+                val backupIv = userSnap.getString("keyBackupIv").orEmpty()
+                if (backupPub.isNotBlank() && backupCipher.isNotBlank() && backupIv.isNotBlank()) {
+                    val restored = cryptoManager.importCloudKeyBackup(
+                        uid,
+                        CloudKeyBackup(backupPub, backupCipher, backupIv),
+                    )
+                    if (restored != null) {
+                        activeKeys = restored
+                    }
+                } else {
+                    val backup = cryptoManager.exportCloudKeyBackup(uid, activeKeys)
+                    val updates = mutableMapOf<String, Any>(
+                        "keyBackupPublic" to backup.publicKeyBase64,
+                        "keyBackupCiphertext" to backup.ciphertextBase64,
+                        "keyBackupIv" to backup.ivBase64,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (!email.isNullOrBlank()) updates["email"] = email
+                    userRef.update(updates).await()
+                }
+                if (!email.isNullOrBlank() && userSnap.getString("email") != email) {
+                    userRef.update(
+                        mapOf(
+                            "email" to email,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                }
+            } else {
+                val backup = cryptoManager.exportCloudKeyBackup(uid, activeKeys)
                 val payload = mapOf(
                     "userId" to uid,
                     "email" to email,
@@ -188,17 +224,13 @@ class ElzinoRepository(
                     "readReceiptsEnabled" to true,
                     "pinnedChatIds" to emptyList<String>(),
                     "mutedChatIds" to emptyList<String>(),
+                    "keyBackupPublic" to backup.publicKeyBase64,
+                    "keyBackupCiphertext" to backup.ciphertextBase64,
+                    "keyBackupIv" to backup.ivBase64,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ).filterValues { it != null }
                 userRef.set(payload).await()
-            } else if (!email.isNullOrBlank()) {
-                userRef.update(
-                    mapOf(
-                        "email" to email,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
             }
 
             lastPath = "directory/$uid"
@@ -216,9 +248,9 @@ class ElzinoRepository(
                     "displayName" to rawName,
                     "handle" to handle,
                     "statusBio" to "Hey there! I am using Elzino.",
-                    "avatarColor" to (abs(uid.hashCode()) % 8).toLong(),
-                    "publicKey" to identityKeys.publicKeyBase64,
-                    "keyFingerprint" to identityKeys.fingerprint,
+                    "avatarColor" to ((uid.hashCode() and 0x7FFFFFFF) % 8).toLong(),
+                    "publicKey" to activeKeys.publicKeyBase64,
+                    "keyFingerprint" to activeKeys.fingerprint,
                     "discoverable" to true,
                     "online" to true,
                     "lastSeenAt" to FieldValue.serverTimestamp(),
@@ -229,8 +261,8 @@ class ElzinoRepository(
             } else {
                 dirRef.update(
                     mapOf(
-                        "publicKey" to identityKeys.publicKeyBase64,
-                        "keyFingerprint" to identityKeys.fingerprint,
+                        "publicKey" to activeKeys.publicKeyBase64,
+                        "keyFingerprint" to activeKeys.fingerprint,
                         "online" to true,
                         "lastSeenAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
@@ -246,8 +278,8 @@ class ElzinoRepository(
             if (!vaultSnap.exists()) {
                 val displayName = dirSnap.getString("displayName")?.ifBlank { rawName } ?: rawName
                 val sessionKey = cryptoManager.deriveSessionKey(
-                    identityKeys.keyPair.private,
-                    identityKeys.publicKeyBase64,
+                    activeKeys.keyPair.private,
+                    activeKeys.publicKeyBase64,
                     vaultId,
                 )
                 val welcome = sessionKey?.let {
@@ -259,8 +291,8 @@ class ElzinoRepository(
                     "peerUid" to uid,
                     "creatorName" to displayName,
                     "peerName" to "$displayName (You)",
-                    "creatorPublicKey" to identityKeys.publicKeyBase64,
-                    "peerPublicKey" to identityKeys.publicKeyBase64,
+                    "creatorPublicKey" to activeKeys.publicKeyBase64,
+                    "peerPublicKey" to activeKeys.publicKeyBase64,
                     "chatType" to "vault",
                     "disappearingSeconds" to 0L,
                     "lastCiphertext" to (welcome?.ciphertextBase64 ?: ""),
@@ -286,7 +318,7 @@ class ElzinoRepository(
                         "iv" to welcome.ivBase64,
                         "edited" to false,
                         "forwarded" to false,
-                        "senderPublicKey" to identityKeys.publicKeyBase64,
+                        "senderPublicKey" to activeKeys.publicKeyBase64,
                         "readBy" to listOf(uid),
                         "deleted" to false,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -295,7 +327,7 @@ class ElzinoRepository(
                     vaultRef.collection("messages").document(msgId).set(msgPayload).await()
                 }
             }
-            Result.success(Unit)
+            Result.success(activeKeys)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -477,6 +509,7 @@ class ElzinoRepository(
         cryptoManager: ElzinoCryptoManager,
         replyTo: ReplyContext? = null,
         forwarded: Boolean = false,
+        senderPublicKey: String = sender.publicKey,
     ): Result<Unit> {
         var path = "chats/${chat.id}/messages"
         return try {
@@ -502,7 +535,7 @@ class ElzinoRepository(
                 "replyToIv" to replyEncrypted?.ivBase64,
                 "edited" to false,
                 "forwarded" to forwarded,
-                "senderPublicKey" to sender.publicKey,
+                "senderPublicKey" to senderPublicKey.ifBlank { sender.publicKey },
                 "readBy" to listOf(uid),
                 "deleted" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -531,6 +564,7 @@ class ElzinoRepository(
         sessionKey: SecretKey,
         cryptoManager: ElzinoCryptoManager,
         replyTo: ReplyContext? = null,
+        senderPublicKey: String = sender.publicKey,
     ): Result<Unit> {
         var path = "chats/${chat.id}/messages"
         return try {
@@ -564,7 +598,7 @@ class ElzinoRepository(
                 "replyToIv" to replyEncrypted?.ivBase64,
                 "edited" to false,
                 "forwarded" to false,
-                "senderPublicKey" to sender.publicKey,
+                "senderPublicKey" to senderPublicKey.ifBlank { sender.publicKey },
                 "readBy" to listOf(uid),
                 "deleted" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -592,6 +626,7 @@ class ElzinoRepository(
         sessionKey: SecretKey,
         cryptoManager: ElzinoCryptoManager,
         replyTo: ReplyContext? = null,
+        senderPublicKey: String = sender.publicKey,
     ): Result<Unit> {
         var path = "chats/${chat.id}/messages"
         return try {
@@ -623,7 +658,7 @@ class ElzinoRepository(
                 "replyToIv" to replyEncrypted?.ivBase64,
                 "edited" to false,
                 "forwarded" to false,
-                "senderPublicKey" to sender.publicKey,
+                "senderPublicKey" to senderPublicKey.ifBlank { sender.publicKey },
                 "readBy" to listOf(uid),
                 "deleted" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -651,6 +686,7 @@ class ElzinoRepository(
         sessionKey: SecretKey,
         cryptoManager: ElzinoCryptoManager,
         replyTo: ReplyContext? = null,
+        senderPublicKey: String = sender.publicKey,
     ): Result<Unit> {
         var path = "chats/${chat.id}/messages"
         return try {
@@ -681,7 +717,7 @@ class ElzinoRepository(
                 "replyToIv" to replyEncrypted?.ivBase64,
                 "edited" to false,
                 "forwarded" to false,
-                "senderPublicKey" to sender.publicKey,
+                "senderPublicKey" to senderPublicKey.ifBlank { sender.publicKey },
                 "readBy" to listOf(uid),
                 "deleted" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
