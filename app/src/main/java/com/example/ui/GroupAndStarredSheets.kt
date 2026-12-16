@@ -25,8 +25,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -70,16 +71,13 @@ fun NewChatAndGroupSheet(
     currentUserId: String,
     onStartDirectChat: (DirectoryProfile) -> Unit,
     onCreateGroup: (groupName: String, groupColor: Int, members: List<DirectoryProfile>) -> Unit,
-    onAddLocalContact: (name: String, handle: String) -> Unit,
+    onInviteFriends: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var mode by remember { mutableIntStateOf(0) } // 0 = Direct Chat, 1 = New E2EE Group
+    var mode by remember { mutableIntStateOf(0) } // 0 = Direct Chat, 1 = New Group
     var search by remember { mutableStateOf("") }
     var groupName by remember { mutableStateOf("") }
     var groupColor by remember { mutableIntStateOf(0) }
-    var showAddContactRow by remember { mutableStateOf(false) }
-    var newContactName by remember { mutableStateOf("") }
-    var newContactHandle by remember { mutableStateOf("") }
     val selectedMemberUids = remember { mutableStateListOf<String>() }
 
     val profiles = (directoryState as? UiState.Success)?.data.orEmpty()
@@ -164,138 +162,115 @@ fun NewChatAndGroupSheet(
                 }
             }
 
-            Row(
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Search name or @username…") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    placeholder = { Text("Search name or @handle…") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                )
-                IconButton(
-                    onClick = { showAddContactRow = !showAddContactRow },
-                    modifier = Modifier.testTag("toggle_add_contact_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PersonAdd,
-                        contentDescription = "Add new E2EE contact",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
+                shape = RoundedCornerShape(14.dp),
+            )
 
-            if (showAddContactRow) {
+            if (filtered.isEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Add new contact", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                        OutlinedTextField(
-                            value = newContactName,
-                            onValueChange = { if (it.length <= 60) newContactName = it },
-                            label = { Text("Name") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                        Text(
+                            text = "No friends found yet",
+                            style = MaterialTheme.typography.titleSmall,
                         )
-                        OutlinedTextField(
-                            value = newContactHandle,
-                            onValueChange = { if (it.length <= 32) newContactHandle = it },
-                            label = { Text("Handle (optional)") },
-                            prefix = { Text("@") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                        Text(
+                            text = "Share Elzino with your friends—once they sign in with Google, they appear here automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Button(
+                        OutlinedButton(
                             onClick = {
-                                onAddLocalContact(newContactName, newContactHandle)
-                                newContactName = ""
-                                newContactHandle = ""
-                                showAddContactRow = false
+                                onInviteFriends()
+                                onDismiss()
                             },
-                            enabled = newContactName.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
                         ) {
-                            Text("Save Contact")
+                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Invite friends")
                         }
                     }
                 }
-            }
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 280.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(filtered, key = { it.userId }) { profile ->
-                    val isSelf = profile.userId == currentUserId
-                    val isChecked = profile.userId in selectedMemberUids
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (mode == 0) {
-                                    onStartDirectChat(profile)
-                                    onDismiss()
-                                } else {
-                                    if (isChecked) selectedMemberUids.remove(profile.userId)
-                                    else if (selectedMemberUids.size < 19) selectedMemberUids.add(profile.userId)
-                                }
-                            },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            MonogramAvatar(
-                                name = profile.displayName,
-                                colorIndex = profile.avatarColor.toInt(),
-                                size = 40.dp,
-                                isVault = isSelf,
-                                showOnlineDot = profile.online,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isSelf) "${profile.displayName} (You)" else profile.displayName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "@${profile.handle}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (mode == 1) {
-                                Checkbox(
-                                    checked = isChecked,
-                                    onCheckedChange = { checked ->
-                                        if (checked && selectedMemberUids.size < 19) selectedMemberUids.add(profile.userId)
-                                        else selectedMemberUids.remove(profile.userId)
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filtered, key = { it.userId }) { profile ->
+                        val isSelf = profile.userId == currentUserId
+                        val isChecked = profile.userId in selectedMemberUids
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (mode == 0) {
+                                        onStartDirectChat(profile)
+                                        onDismiss()
+                                    } else {
+                                        if (isChecked) selectedMemberUids.remove(profile.userId)
+                                        else if (selectedMemberUids.size < 19) selectedMemberUids.add(profile.userId)
                                     }
+                                },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MonogramAvatar(
+                                    name = profile.displayName,
+                                    colorIndex = profile.avatarColor.toInt(),
+                                    size = 42.dp,
+                                    isVault = isSelf,
+                                    showOnlineDot = profile.online,
                                 )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isSelf) "${profile.displayName} (You)" else profile.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "@${profile.handle}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (mode == 1) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { checked ->
+                                            if (checked && selectedMemberUids.size < 19) selectedMemberUids.add(profile.userId)
+                                            else selectedMemberUids.remove(profile.userId)
+                                        }
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -314,11 +289,24 @@ fun NewChatAndGroupSheet(
                         .fillMaxWidth()
                         .height(50.dp)
                         .testTag("create_group_button"),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(25.dp),
                 ) {
                     Icon(Icons.Filled.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Create group (${selectedMemberUids.size + 1})")
+                }
+            } else if (filtered.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = {
+                        onInviteFriends()
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Invite friends to Elzino")
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -343,7 +331,7 @@ fun StarredMessagesDialog(
         text = {
             if (starredMessages.isEmpty()) {
                 Text(
-                    text = "Long-press any message in a chat and tap Star to bookmark important messages privately here.",
+                    text = "Long-press any message in a chat and tap Star to save it here.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

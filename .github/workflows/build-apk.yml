@@ -38,7 +38,9 @@ jobs:
           yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
           "$SDK_MANAGER" "platforms;android-36.1" "platform-tools" || true
 
-      - name: Prepare debug signing keystore and env
+      - name: Prepare signing keystore, env, and google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           touch .env
           if [ -f debug.keystore.base64 ]; then
@@ -52,6 +54,17 @@ jobs:
               -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Elzino Debug,O=Manisoft,C=US"
+          fi
+          if [ ! -s app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            if printf '%s' "$GOOGLE_SERVICES_JSON" | grep -q '"project_info"'; then
+              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            else
+              printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '[:space:]' | base64 -d > app/google-services.json
+            fi
+          fi
+          if [ ! -s app/google-services.json ]; then
+            echo "::error::Missing app/google-services.json. Add your app/google-services.json content as a GitHub Actions repository secret named GOOGLE_SERVICES_JSON (Settings -> Secrets and variables -> Actions)."
+            exit 1
           fi
 
       - name: Build Elzino APK
@@ -73,5 +86,5 @@ jobs:
         run: |
           TAG="v1.0.${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" Elzino.apk \
-            --title "Elzino $TAG (Powered by Mani\$oft)" \
-            --notes "Standalone Elzino Android APK (Zero Firebase required). Tap Elzino.apk below on your Android phone to download and install."
+            --title "Elzino $TAG (from Mani\$oft)" \
+            --notes "Elzino multi-phone Android messenger APK. Tap Elzino.apk below to install or share via Xender / Bluetooth."

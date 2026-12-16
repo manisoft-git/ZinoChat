@@ -1,5 +1,11 @@
 package com.example.data
 
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
     data class Success<T>(val data: T) : UiState<T>
@@ -8,8 +14,10 @@ sealed interface UiState<out T> {
 
 const val DEFAULT_SECRET_PIN = "\$\$manisoft11"
 
+@Keep
+@IgnoreExtraProperties
 data class UserAccount(
-    val id: String = "",
+    @DocumentId val id: String = "",
     val userId: String = "",
     val email: String? = null,
     val secretPin: String = DEFAULT_SECRET_PIN,
@@ -18,23 +26,29 @@ data class UserAccount(
     val readReceiptsEnabled: Boolean = true,
     val pinnedChatIds: List<String> = emptyList(),
     val mutedChatIds: List<String> = emptyList(),
-    val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
+@Keep
+@IgnoreExtraProperties
 data class StarredMessage(
-    val id: String = "",
+    @DocumentId val id: String = "",
     val chatId: String = "",
     val chatTitle: String = "",
     val senderName: String = "",
     val messageType: String = "text",
     val preview: String = "",
-    val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis(),
-)
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val createdAtMs: Long get() = createdAt?.toDate()?.time ?: 0L
+}
 
+@Keep
+@IgnoreExtraProperties
 data class DirectoryProfile(
-    val id: String = "",
+    @DocumentId val id: String = "",
     val userId: String = "",
     val displayName: String = "",
     val handle: String = "",
@@ -44,13 +58,17 @@ data class DirectoryProfile(
     val keyFingerprint: String = "",
     val discoverable: Boolean = true,
     val online: Boolean = true,
-    val lastSeenMs: Long = System.currentTimeMillis(),
-    val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis(),
-)
+    @ServerTimestamp val lastSeenAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val lastSeenMs: Long get() = lastSeenAt?.toDate()?.time ?: 0L
+}
 
+@Keep
+@IgnoreExtraProperties
 data class ChatThread(
-    val id: String = "",
+    @DocumentId val id: String = "",
     val participantUids: List<String> = emptyList(),
     val creatorUid: String = "",
     val peerUid: String = "",
@@ -62,21 +80,26 @@ data class ChatThread(
     val groupName: String? = null,
     val groupColor: Long? = null,
     val encryptedGroupKeys: Map<String, String>? = null,
-    val disappearingSeconds: Long? = null,
+    val disappearingSeconds: Long = 0L,
     val typingUid: String? = null,
     val typingName: String? = null,
-    val typingAtMs: Long? = null,
+    @ServerTimestamp val typingAt: Timestamp? = null,
     val lastCiphertext: String = "",
     val lastIv: String = "",
     val lastMessageType: String = "none", // "none", "text", "image", "audio", "file"
     val lastSenderUid: String = "",
-    val lastMessageAtMs: Long = System.currentTimeMillis(),
-    val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis(),
-)
+    @ServerTimestamp val lastMessageAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val typingAtMs: Long? get() = typingAt?.toDate()?.time
+    val lastMessageAtMs: Long get() = (lastMessageAt ?: updatedAt ?: createdAt)?.toDate()?.time ?: 0L
+}
 
+@Keep
+@IgnoreExtraProperties
 data class EncryptedMessage(
-    val id: String = "",
+    @DocumentId val id: String = "",
     val chatId: String = "",
     val senderUid: String = "",
     val senderName: String = "",
@@ -101,12 +124,16 @@ data class EncryptedMessage(
     val senderPublicKey: String = "",
     val readBy: List<String> = emptyList(),
     val deleted: Boolean = false,
-    val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis(),
-)
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
+}
 
+@Keep
+@IgnoreExtraProperties
 data class StatusUpdate(
-    val id: String = "",
+    @DocumentId val id: String = "",
     val userId: String = "",
     val authorName: String = "",
     val authorColor: Long = 0L,
@@ -116,12 +143,16 @@ data class StatusUpdate(
     val imageBase64: String? = null,
     val discoverable: Boolean = true,
     val viewerUids: List<String> = emptyList(),
-    val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis(),
-)
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
+}
 
+@Keep
+@IgnoreExtraProperties
 data class CallSession(
-    val id: String = "",
+    @DocumentId val id: String = "",
     val participantUids: List<String> = emptyList(),
     val callerUid: String = "",
     val calleeUid: String = "",
@@ -130,9 +161,11 @@ data class CallSession(
     val callType: String = "voice", // "voice" or "video"
     val status: String = "ringing", // "ringing", "connected", "ended", "declined", "missed"
     val durationSec: Long = 0L,
-    val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis(),
-)
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
+}
 
 data class ReplyContext(
     val messageId: String,

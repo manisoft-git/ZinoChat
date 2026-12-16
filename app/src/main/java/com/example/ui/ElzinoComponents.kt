@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.SignalCellularOff
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -391,53 +390,6 @@ fun FullScreenMediaDialog(
             }
         }
     }
-}
-
-@Composable
-fun OfflineRangeInfoDialog(onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Filled.SignalCellularOff,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        },
-        title = {
-            Text(
-                text = "Local Vault & Long-Range Limits",
-                style = MaterialTheme.typography.titleLarge,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "How Elzino runs right now (Zero-Firebase Mode):",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "• 100% standalone on-device SQLite vault encrypted with ECDH P-256 + AES-256-GCM.\n• Works completely offline with zero third-party cloud keys. Tap the gold Mani\$oft badge 5 times to open your hidden Secret Panel.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    text = "Why zero-data miles-apart messaging isn't possible on standard phones:",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-                Text(
-                    text = "Bluetooth and Wi-Fi Direct only reach 10–100 meters. Delivering messages across cities or countries without cellular data or Wi-Fi physically requires carrier SMS, satellite messaging hardware, or external LoRa radios.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Got it")
-            }
-        }
-    )
 }
 
 fun formatMessageTime(epochMs: Long): String {

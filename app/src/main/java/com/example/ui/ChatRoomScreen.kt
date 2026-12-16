@@ -611,12 +611,12 @@ fun ChatRoomScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isSendingMedia) "Encrypting & sending media…" else "Ready to encrypt photo",
+                            text = if (isSendingMedia) "Sending photo…" else "Photo ready to send",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "AES-256-GCM encrypted before upload",
+                            text = "End-to-end encrypted",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -678,7 +678,7 @@ fun ChatRoomScreen(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Recording E2EE voice note…",
+                        text = "Recording voice note…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),

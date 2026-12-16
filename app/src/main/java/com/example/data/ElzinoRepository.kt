@@ -1,357 +1,327 @@
 package com.example.data
 
+import android.content.Context
 import android.util.Base64
+import com.example.R
 import com.example.crypto.ElzinoCryptoManager
 import com.example.crypto.IdentityKeyBundle
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.map
-import java.security.MessageDigest
+import kotlinx.coroutines.tasks.await
 import java.util.UUID
 import javax.crypto.SecretKey
+import kotlin.math.abs
 
 /**
- * Self-contained Room-backed repository for Elzino (Powered by Mani$oft).
- * Zero Firebase / cloud dependencies — every message, voice note, photo, and file is encrypted
- * on-device with ECDH P-256 + AES-256-GCM before being stored in SQLite.
+ * Multi-phone real-time Firestore repository for Elzino (from Mani$oft).
+ * Every message, photo, voice note, and document is encrypted on-device with
+ * ECDH P-256 + AES-256-GCM before syncing across phones via Cloud Firestore.
  */
 class ElzinoRepository(
-    private val dao: ElzinoDao,
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth,
 ) {
-    fun observeSignedInAccount(): Flow<UserAccount?> =
-        dao.observeSignedInAccount().map { it?.toDomain() }
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
 
-    fun observeSavedAccounts(): Flow<List<UserAccount>> =
-        dao.observeAllAccounts().map { list -> list.map { it.toDomain() } }
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
 
-    fun observeUserAccount(uid: String): Flow<UserAccount?> =
-        dao.observeAccount(uid).map { it?.toDomain() }
-
-    fun observeOwnDirectory(uid: String): Flow<DirectoryProfile?> =
-        dao.observeProfile(uid).map { it?.toDomain() }
-
-    fun observeDirectory(): Flow<List<DirectoryProfile>> =
-        dao.observeAllProfiles().map { list -> list.map { it.toDomain() } }
-
-    fun observeChats(): Flow<List<ChatThread>> =
-        dao.observeAllChats().map { list -> list.map { it.toDomain() } }
-
-    fun observeMessages(chatId: String): Flow<List<EncryptedMessage>> =
-        dao.observeMessages(chatId).map { list -> list.map { it.toDomain() } }
-
-    fun observeRecentRawCipherRecords(): Flow<List<RawCipherRecord>> =
-        dao.observeRecentEncryptedMessages().map { list ->
-            list.map { msg ->
-                RawCipherRecord(
-                    messageId = msg.id,
-                    chatId = msg.chatId,
-                    senderName = msg.senderName,
-                    messageType = msg.messageType,
-                    ciphertextPreview = msg.ciphertext.take(44) + if (msg.ciphertext.length > 44) "…" else "",
-                    ivPreview = msg.iv.take(20),
-                    hasEncryptedMedia = !msg.mediaCiphertext.isNullOrBlank(),
-                    createdAtMs = msg.createdAtMs,
-                )
+    private fun <T> Flow<T>.logFirestoreErrors(uid: String, op: OperationType, path: String): Flow<T> =
+        catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val toLog = firestoreError ?: (error as? Exception)
+            if (toLog != null && auth.currentUser?.uid == uid) {
+                handleFirestoreError(toLog, op, path)
             }
+            throw error
         }
 
-    fun observeMessageCount(): Flow<Int> = dao.observeMessageCount()
+    // --- REAL-TIME STREAMS (100% ALIGNED WITH FIRESTORE SECURITY RULES) ---
 
-    fun observeStarredMessages(): Flow<List<StarredMessage>> =
-        dao.observeStarred().map { list -> list.map { it.toDomain() } }
-
-    fun observeActiveStatuses(): Flow<List<StatusUpdate>> {
-        val cutoff = System.currentTimeMillis() - 86_400_000L
-        return dao.observeActiveStatuses(cutoff).map { list -> list.map { it.toDomain() } }
-    }
-
-    fun observeCalls(): Flow<List<CallSession>> =
-        dao.observeCalls().map { list -> list.map { it.toDomain() } }
-
-    // --- GMAIL / GOOGLE ACCOUNT SIGN-UP & SIGN-IN ---
-
-    suspend fun signUpWithGoogleEmail(
-        displayName: String,
-        email: String,
-        password: String,
-        cryptoManager: ElzinoCryptoManager,
-    ): Result<String> = runCatching {
-        val cleanEmail = email.trim().lowercase()
-        require(isValidGoogleEmail(cleanEmail)) { "Enter a valid Gmail or Google email address." }
-        require(password.length >= 6) { "Password must be at least 6 characters." }
-        val existingByEmail = dao.getAccountByEmail(cleanEmail)
-        require(existingByEmail == null) { "An account with this Gmail already exists. Sign in instead." }
-
-        val now = System.currentTimeMillis()
-        val emailLocal = cleanEmail.substringBefore("@")
-        val cleanName = displayName.trim().ifBlank {
-            emailLocal.replace(Regex("[._-]+"), " ")
-                .split(" ")
-                .filter { it.isNotBlank() }
-                .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
-                .ifBlank { "Elzino User" }
-        }.take(60)
-        val cleanHandle = sanitizeHandle(emailLocal)
-        val uid = "usr_${sha256Hex(cleanEmail).take(14)}"
-        val keys = cryptoManager.getOrCreateIdentityKeys(uid)
-        val passHash = hashPassword(uid, password)
-
-        dao.signOutAllAccounts()
-        dao.upsertAccount(
-            UserAccountEntity(
-                userId = uid,
-                email = cleanEmail,
-                passwordHash = passHash,
-                isSignedIn = true,
-                secretPin = DEFAULT_SECRET_PIN,
-                stealthMode = false,
-                dataSaverEnabled = false,
-                readReceiptsEnabled = true,
-                pinnedChatIdsCsv = "",
-                mutedChatIdsCsv = "",
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
+    fun observeUserAccount(uid: String): Flow<UserAccount?> = flow {
+        val path = "users/$uid"
+        emitAll(
+            db.collection("users").document(uid)
+                .snapshots()
+                .map { snap -> snap.toObject(UserAccount::class.java, ServerTimestampBehavior.ESTIMATE) }
+                .logFirestoreErrors(uid, OperationType.GET, path)
         )
+    }
 
-        dao.upsertProfile(
-            ProfileEntity(
-                userId = uid,
-                displayName = cleanName,
-                handle = cleanHandle,
-                statusBio = "Hey there! I am using Elzino.",
-                avatarColor = (Math.abs(uid.hashCode()) % 8).toLong(),
-                publicKey = keys.publicKeyBase64,
-                keyFingerprint = keys.fingerprint,
-                discoverable = true,
-                online = true,
-                lastSeenMs = now,
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
+    fun observeOwnDirectory(uid: String): Flow<DirectoryProfile?> = flow {
+        val path = "directory/$uid"
+        emitAll(
+            db.collection("directory").document(uid)
+                .snapshots()
+                .map { snap -> snap.toObject(DirectoryProfile::class.java, ServerTimestampBehavior.ESTIMATE) }
+                .logFirestoreErrors(uid, OperationType.GET, path)
         )
-
-        ensureSelfChat(uid, cleanName, keys, cryptoManager, now)
-        uid
     }
 
-    suspend fun signInWithGoogleEmail(
-        email: String,
-        password: String,
-        cryptoManager: ElzinoCryptoManager,
-    ): Result<String> = runCatching {
-        val cleanEmail = email.trim().lowercase()
-        require(isValidGoogleEmail(cleanEmail)) { "Enter a valid Gmail or Google email address." }
-        val account = dao.getAccountByEmail(cleanEmail)
-            ?: error("No account found for $cleanEmail. Create a new account to continue.")
-
-        val expected = hashPassword(account.userId, password)
-        require(account.passwordHash.isEmpty() || account.passwordHash == expected) {
-            "Incorrect password for $cleanEmail."
-        }
-
-        val now = System.currentTimeMillis()
-        dao.signOutAllAccounts()
-        dao.upsertAccount(account.copy(isSignedIn = true, updatedAtMs = now))
-
-        val keys = cryptoManager.getOrCreateIdentityKeys(account.userId)
-        val profile = dao.getProfile(account.userId)
-        ensureSelfChat(account.userId, profile?.displayName ?: "You", keys, cryptoManager, now)
-        account.userId
-    }
-
-    suspend fun continueWithGoogleQuick(
-        email: String,
-        displayName: String,
-        cryptoManager: ElzinoCryptoManager,
-    ): Result<String> = runCatching {
-        val cleanEmail = email.trim().lowercase()
-        require(isValidGoogleEmail(cleanEmail)) { "Enter a valid Gmail or Google email address." }
-        val now = System.currentTimeMillis()
-        val existing = dao.getAccountByEmail(cleanEmail)
-        if (existing != null) {
-            dao.signOutAllAccounts()
-            dao.upsertAccount(existing.copy(isSignedIn = true, updatedAtMs = now))
-            val keys = cryptoManager.getOrCreateIdentityKeys(existing.userId)
-            val profile = dao.getProfile(existing.userId)
-            ensureSelfChat(existing.userId, profile?.displayName ?: "You", keys, cryptoManager, now)
-            return@runCatching existing.userId
-        }
-
-        val emailLocal = cleanEmail.substringBefore("@")
-        val cleanName = displayName.trim().ifBlank {
-            emailLocal.replace(Regex("[._-]+"), " ")
-                .split(" ")
-                .filter { it.isNotBlank() }
-                .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
-                .ifBlank { "Elzino User" }
-        }.take(60)
-        val uid = "usr_${sha256Hex(cleanEmail).take(14)}"
-        val keys = cryptoManager.getOrCreateIdentityKeys(uid)
-
-        dao.signOutAllAccounts()
-        dao.upsertAccount(
-            UserAccountEntity(
-                userId = uid,
-                email = cleanEmail,
-                passwordHash = "",
-                isSignedIn = true,
-                secretPin = DEFAULT_SECRET_PIN,
-                stealthMode = false,
-                dataSaverEnabled = false,
-                readReceiptsEnabled = true,
-                pinnedChatIdsCsv = "",
-                mutedChatIdsCsv = "",
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
+    fun observeDirectory(uid: String): Flow<List<DirectoryProfile>> = flow {
+        val path = "directory"
+        emitAll(
+            db.collection("directory")
+                .whereEqualTo("discoverable", true)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(DirectoryProfile::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.displayName.lowercase() }
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
         )
-        dao.upsertProfile(
-            ProfileEntity(
-                userId = uid,
-                displayName = cleanName,
-                handle = sanitizeHandle(emailLocal),
-                statusBio = "Hey there! I am using Elzino.",
-                avatarColor = (Math.abs(uid.hashCode()) % 8).toLong(),
-                publicKey = keys.publicKeyBase64,
-                keyFingerprint = keys.fingerprint,
-                discoverable = true,
-                online = true,
-                lastSeenMs = now,
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
+    }
+
+    fun observeChats(uid: String): Flow<List<ChatThread>> = flow {
+        val path = "chats"
+        emitAll(
+            db.collection("chats")
+                .whereArrayContains("participantUids", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ChatThread::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.lastMessageAtMs }
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
         )
-        ensureSelfChat(uid, cleanName, keys, cryptoManager, now)
-        uid
     }
 
-    suspend fun signOutAccount(userId: String) {
-        val acc = dao.getAccount(userId) ?: return
-        dao.upsertAccount(acc.copy(isSignedIn = false, updatedAtMs = System.currentTimeMillis()))
+    fun observeMessages(chatId: String, uid: String): Flow<List<EncryptedMessage>> = flow {
+        val path = "chats/$chatId/messages"
+        emitAll(
+            db.collection("chats").document(chatId).collection("messages")
+                .whereArrayContains("participantUids", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(EncryptedMessage::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAtMs }
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
     }
 
-    private suspend fun ensureSelfChat(
-        uid: String,
-        displayName: String,
-        keys: IdentityKeyBundle,
+    fun observeStarredMessages(uid: String): Flow<List<StarredMessage>> = flow {
+        val path = "users/$uid/starred"
+        emitAll(
+            db.collection("users").document(uid).collection("starred")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(StarredMessage::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAtMs }
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    fun observeActiveStatuses(uid: String): Flow<List<StatusUpdate>> = flow {
+        val path = "statuses"
+        emitAll(
+            db.collection("statuses")
+                .whereEqualTo("discoverable", true)
+                .snapshots()
+                .map { snap ->
+                    val cutoff = System.currentTimeMillis() - 86_400_000L
+                    snap.toObjects(StatusUpdate::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .filter { it.createdAtMs >= cutoff }
+                        .sortedByDescending { it.createdAtMs }
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    fun observeCalls(uid: String): Flow<List<CallSession>> = flow {
+        val path = "calls"
+        emitAll(
+            db.collection("calls")
+                .whereArrayContains("participantUids", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(CallSession::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAtMs }
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    // --- ACCOUNT BOOTSTRAP & ONLINE PRESENCE ---
+
+    suspend fun bootstrapAuthenticatedUser(
+        identityKeys: IdentityKeyBundle,
         cryptoManager: ElzinoCryptoManager,
-        now: Long,
-    ) {
-        val vaultId = "vault_$uid"
-        if (dao.getChat(vaultId) == null) {
-            val sessionKey = cryptoManager.deriveSessionKey(keys.keyPair.private, keys.publicKeyBase64, vaultId)
-            val welcome = sessionKey?.let {
-                cryptoManager.encryptText("Message yourself to keep notes, photos, and files.", it)
-            }
-            dao.upsertChat(
-                ChatEntity(
-                    id = vaultId,
-                    participantUidsCsv = listOf(uid).toCsv(),
-                    creatorUid = uid,
-                    peerUid = uid,
-                    creatorName = displayName,
-                    peerName = "$displayName (You)",
-                    creatorPublicKey = keys.publicKeyBase64,
-                    peerPublicKey = keys.publicKeyBase64,
-                    chatType = "vault",
-                    groupName = null,
-                    groupColor = null,
-                    encryptedGroupKeysJson = null,
-                    disappearingSeconds = 0L,
-                    typingUid = null,
-                    typingName = null,
-                    typingAtMs = null,
-                    lastCiphertext = welcome?.ciphertextBase64 ?: "",
-                    lastIv = welcome?.ivBase64 ?: "",
-                    lastMessageType = if (welcome != null) "text" else "none",
-                    lastSenderUid = if (welcome != null) uid else "",
-                    lastMessageAtMs = now,
-                    createdAtMs = now,
-                    updatedAtMs = now,
-                )
-            )
-            if (welcome != null) {
-                dao.upsertMessage(
-                    MessageEntity(
-                        id = "msg_welcome_${UUID.randomUUID().toString().take(8)}",
-                        chatId = vaultId,
-                        senderUid = uid,
-                        senderName = displayName,
-                        participantUidsCsv = listOf(uid).toCsv(),
-                        messageType = "text",
-                        ciphertext = welcome.ciphertextBase64,
-                        iv = welcome.ivBase64,
-                        mediaCiphertext = null,
-                        mediaIv = null,
-                        mediaWidth = null,
-                        mediaHeight = null,
-                        mediaMimeType = null,
-                        mediaFileName = null,
-                        mediaDurationSec = null,
-                        replyToId = null,
-                        replyToSender = null,
-                        replyToCiphertext = null,
-                        replyToIv = null,
-                        reactionsJson = null,
-                        edited = false,
-                        forwarded = false,
-                        senderPublicKey = keys.publicKeyBase64,
-                        readByCsv = listOf(uid).toCsv(),
-                        deleted = false,
-                        createdAtMs = now,
-                        updatedAtMs = now,
+    ): Result<Unit> {
+        val currentUser = auth.currentUser
+            ?: return Result.failure(IllegalStateException("Not signed in"))
+        val uid = currentUser.uid
+        var lastPath = "users/$uid"
+        return try {
+            val userRef = db.collection("users").document(uid)
+            val userSnap = userRef.get().await()
+            val email = currentUser.email?.trim()?.take(120)
+            if (!userSnap.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "email" to email,
+                    "secretPin" to DEFAULT_SECRET_PIN,
+                    "stealthMode" to false,
+                    "dataSaverEnabled" to false,
+                    "readReceiptsEnabled" to true,
+                    "pinnedChatIds" to emptyList<String>(),
+                    "mutedChatIds" to emptyList<String>(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ).filterValues { it != null }
+                userRef.set(payload).await()
+            } else if (!email.isNullOrBlank()) {
+                userRef.update(
+                    mapOf(
+                        "email" to email,
+                        "updatedAt" to FieldValue.serverTimestamp(),
                     )
-                )
+                ).await()
             }
+
+            lastPath = "directory/$uid"
+            val dirRef = db.collection("directory").document(uid)
+            val dirSnap = dirRef.get().await()
+            val rawName = currentUser.displayName?.trim()
+                ?.ifBlank { email?.substringBefore("@") }
+                ?.take(60)
+                ?.ifBlank { "Elzino User" } ?: "Elzino User"
+
+            if (!dirSnap.exists()) {
+                val handle = sanitizeHandle(email?.substringBefore("@") ?: rawName)
+                val dirPayload = mapOf(
+                    "userId" to uid,
+                    "displayName" to rawName,
+                    "handle" to handle,
+                    "statusBio" to "Hey there! I am using Elzino.",
+                    "avatarColor" to (abs(uid.hashCode()) % 8).toLong(),
+                    "publicKey" to identityKeys.publicKeyBase64,
+                    "keyFingerprint" to identityKeys.fingerprint,
+                    "discoverable" to true,
+                    "online" to true,
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                dirRef.set(dirPayload).await()
+            } else {
+                dirRef.update(
+                    mapOf(
+                        "publicKey" to identityKeys.publicKeyBase64,
+                        "keyFingerprint" to identityKeys.fingerprint,
+                        "online" to true,
+                        "lastSeenAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+
+            // Ensure personal self-chat ("You") exists
+            val vaultId = "vault_$uid"
+            lastPath = "chats/$vaultId"
+            val vaultRef = db.collection("chats").document(vaultId)
+            val vaultSnap = vaultRef.get().await()
+            if (!vaultSnap.exists()) {
+                val displayName = dirSnap.getString("displayName")?.ifBlank { rawName } ?: rawName
+                val sessionKey = cryptoManager.deriveSessionKey(
+                    identityKeys.keyPair.private,
+                    identityKeys.publicKeyBase64,
+                    vaultId,
+                )
+                val welcome = sessionKey?.let {
+                    cryptoManager.encryptText("Message yourself to keep notes, photos, and files.", it)
+                }
+                val chatPayload = mapOf(
+                    "participantUids" to listOf(uid),
+                    "creatorUid" to uid,
+                    "peerUid" to uid,
+                    "creatorName" to displayName,
+                    "peerName" to "$displayName (You)",
+                    "creatorPublicKey" to identityKeys.publicKeyBase64,
+                    "peerPublicKey" to identityKeys.publicKeyBase64,
+                    "chatType" to "vault",
+                    "disappearingSeconds" to 0L,
+                    "lastCiphertext" to (welcome?.ciphertextBase64 ?: ""),
+                    "lastIv" to (welcome?.ivBase64 ?: ""),
+                    "lastMessageType" to if (welcome != null) "text" else "none",
+                    "lastSenderUid" to if (welcome != null) uid else "",
+                    "lastMessageAt" to FieldValue.serverTimestamp(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                vaultRef.set(chatPayload).await()
+
+                if (welcome != null) {
+                    val msgId = "msg_welcome_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+                    lastPath = "chats/$vaultId/messages/$msgId"
+                    val msgPayload = mapOf(
+                        "chatId" to vaultId,
+                        "senderUid" to uid,
+                        "senderName" to displayName,
+                        "participantUids" to listOf(uid),
+                        "messageType" to "text",
+                        "ciphertext" to welcome.ciphertextBase64,
+                        "iv" to welcome.ivBase64,
+                        "edited" to false,
+                        "forwarded" to false,
+                        "senderPublicKey" to identityKeys.publicKeyBase64,
+                        "readBy" to listOf(uid),
+                        "deleted" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    vaultRef.collection("messages").document(msgId).set(msgPayload).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, lastPath)
+            Result.failure(e)
         }
     }
 
-    private fun isValidGoogleEmail(email: String): Boolean {
-        return Regex("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$").matches(email)
-    }
-
-    private fun hashPassword(uid: String, password: String): String =
-        sha256Hex("elzino:$uid:$password")
-
-    private fun sha256Hex(input: String): String {
-        val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
-
-    suspend fun addLocalContact(
-        displayName: String,
-        handle: String,
-        statusBio: String,
-        avatarColor: Int,
-        cryptoManager: ElzinoCryptoManager,
-    ): Result<DirectoryProfile> = runCatching {
-        val now = System.currentTimeMillis()
-        val cleanName = displayName.trim().take(60)
-        require(cleanName.isNotEmpty()) { "Contact name cannot be empty" }
-        val peerUid = "peer_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-        val peerKeys = cryptoManager.getOrCreateIdentityKeys(peerUid)
-        val entity = ProfileEntity(
-            userId = peerUid,
-            displayName = cleanName,
-            handle = sanitizeHandle(handle.ifBlank { cleanName }),
-            statusBio = statusBio.trim().ifBlank { "Encrypted Elzino Contact" }.take(140),
-            avatarColor = avatarColor.coerceIn(0, 7).toLong(),
-            publicKey = peerKeys.publicKeyBase64,
-            keyFingerprint = peerKeys.fingerprint,
-            discoverable = true,
-            online = true,
-            lastSeenMs = now,
-            createdAtMs = now,
-            updatedAtMs = now,
-        )
-        dao.upsertProfile(entity)
-        entity.toDomain()
-    }
-
-    suspend fun toggleContactOnline(peerUid: String): Result<Unit> = runCatching {
-        val p = dao.getProfile(peerUid) ?: return@runCatching
-        val now = System.currentTimeMillis()
-        dao.upsertProfile(p.copy(online = !p.online, lastSeenMs = now, updatedAtMs = now))
+    suspend fun setOnlinePresence(online: Boolean): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val path = "directory/$uid"
+        return try {
+            db.collection("directory").document(uid).update(
+                mapOf(
+                    "online" to online,
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
     // --- CHATS & E2EE GROUPS ---
@@ -359,46 +329,63 @@ class ElzinoRepository(
     suspend fun startOrGetDirectChat(
         me: DirectoryProfile,
         peer: DirectoryProfile,
-    ): Result<ChatThread> = runCatching {
-        val now = System.currentTimeMillis()
-        val isVault = me.userId == peer.userId
-        val chatId = if (isVault) {
-            "vault_${me.userId}"
-        } else {
-            val pair = listOf(me.userId, peer.userId).sorted()
-            "dm_${pair[0]}_${pair[1]}"
+    ): Result<ChatThread> {
+        var path = "chats"
+        return try {
+            val uid = requireUserId()
+            val isVault = uid == peer.userId
+            val chatId = if (isVault) {
+                "vault_$uid"
+            } else {
+                val pair = listOf(uid, peer.userId).sorted()
+                "dm_${pair[0]}_${pair[1]}"
+            }
+            path = "chats/$chatId"
+            val docRef = db.collection("chats").document(chatId)
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                val existing = snap.toObject(ChatThread::class.java, ServerTimestampBehavior.ESTIMATE)
+                if (existing != null) return Result.success(existing)
+            }
+            val participants = if (isVault) listOf(uid) else listOf(uid, peer.userId)
+            val payload = mapOf(
+                "participantUids" to participants,
+                "creatorUid" to uid,
+                "peerUid" to peer.userId,
+                "creatorName" to me.displayName.take(60).ifBlank { "Elzino User" },
+                "peerName" to (if (isVault) "${me.displayName} (You)" else peer.displayName).take(60).ifBlank { "Friend" },
+                "creatorPublicKey" to me.publicKey,
+                "peerPublicKey" to peer.publicKey,
+                "chatType" to if (isVault) "vault" else "direct",
+                "disappearingSeconds" to 0L,
+                "lastCiphertext" to "",
+                "lastIv" to "",
+                "lastMessageType" to "none",
+                "lastSenderUid" to "",
+                "lastMessageAt" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            docRef.set(payload).await()
+            val created = docRef.get().await().toObject(ChatThread::class.java, ServerTimestampBehavior.ESTIMATE)
+                ?: ChatThread(
+                    id = chatId,
+                    participantUids = participants,
+                    creatorUid = uid,
+                    peerUid = peer.userId,
+                    creatorName = me.displayName,
+                    peerName = if (isVault) "${me.displayName} (You)" else peer.displayName,
+                    creatorPublicKey = me.publicKey,
+                    peerPublicKey = peer.publicKey,
+                    chatType = if (isVault) "vault" else "direct",
+                )
+            Result.success(created)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
         }
-        val existing = dao.getChat(chatId)
-        if (existing != null) {
-            return@runCatching existing.toDomain()
-        }
-        val entity = ChatEntity(
-            id = chatId,
-            participantUidsCsv = if (isVault) listOf(me.userId).toCsv() else listOf(me.userId, peer.userId).toCsv(),
-            creatorUid = me.userId,
-            peerUid = peer.userId,
-            creatorName = me.displayName,
-            peerName = if (isVault) "${me.displayName} (You)" else peer.displayName,
-            creatorPublicKey = me.publicKey,
-            peerPublicKey = peer.publicKey,
-            chatType = if (isVault) "vault" else "direct",
-            groupName = null,
-            groupColor = null,
-            encryptedGroupKeysJson = null,
-            disappearingSeconds = 0L,
-            typingUid = null,
-            typingName = null,
-            typingAtMs = null,
-            lastCiphertext = "",
-            lastIv = "",
-            lastMessageType = "none",
-            lastSenderUid = "",
-            lastMessageAtMs = now,
-            createdAtMs = now,
-            updatedAtMs = now,
-        )
-        dao.upsertChat(entity)
-        entity.toDomain()
     }
 
     suspend fun createGroupChat(
@@ -408,54 +395,76 @@ class ElzinoRepository(
         members: List<DirectoryProfile>,
         identityKeys: IdentityKeyBundle,
         cryptoManager: ElzinoCryptoManager,
-    ): Result<ChatThread> = runCatching {
-        val cleanName = groupName.trim().take(60)
-        require(cleanName.isNotEmpty()) { "Group name cannot be empty" }
-        val allMembers = (listOf(me) + members).distinctBy { it.userId }.take(20)
-        val chatId = "grp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val now = System.currentTimeMillis()
-        val groupKey = cryptoManager.generateGroupSessionKey()
+    ): Result<ChatThread> {
+        var path = "chats"
+        return try {
+            val uid = requireUserId()
+            val cleanName = groupName.trim().take(60)
+            require(cleanName.isNotEmpty()) { "Group name cannot be empty" }
+            val allMembers = (listOf(me) + members).distinctBy { it.userId }.take(20)
+            val chatId = "grp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            path = "chats/$chatId"
+            val groupKey = cryptoManager.generateGroupSessionKey()
 
-        val wrappedKeys = mutableMapOf<String, String>()
-        allMembers.forEach { member ->
-            val wrapped = cryptoManager.wrapGroupKeyForPeer(
-                groupKey = groupKey,
-                myPrivateKey = identityKeys.keyPair.private,
-                peerPublicKeyBase64 = member.publicKey,
-                chatId = chatId,
-            )
-            if (wrapped != null) {
-                wrappedKeys[member.userId] = wrapped
+            val wrappedKeys = mutableMapOf<String, String>()
+            allMembers.forEach { member ->
+                val wrapped = cryptoManager.wrapGroupKeyForPeer(
+                    groupKey = groupKey,
+                    myPrivateKey = identityKeys.keyPair.private,
+                    peerPublicKeyBase64 = member.publicKey,
+                    chatId = chatId,
+                )
+                if (wrapped != null) {
+                    wrappedKeys[member.userId] = wrapped
+                }
             }
-        }
 
-        val entity = ChatEntity(
-            id = chatId,
-            participantUidsCsv = allMembers.map { it.userId }.toCsv(),
-            creatorUid = me.userId,
-            peerUid = me.userId,
-            creatorName = me.displayName,
-            peerName = cleanName,
-            creatorPublicKey = me.publicKey,
-            peerPublicKey = me.publicKey,
-            chatType = "group",
-            groupName = cleanName,
-            groupColor = groupColor.coerceIn(0, 7).toLong(),
-            encryptedGroupKeysJson = wrappedKeys.toJsonString(),
-            disappearingSeconds = 0L,
-            typingUid = null,
-            typingName = null,
-            typingAtMs = null,
-            lastCiphertext = "",
-            lastIv = "",
-            lastMessageType = "none",
-            lastSenderUid = "",
-            lastMessageAtMs = now,
-            createdAtMs = now,
-            updatedAtMs = now,
-        )
-        dao.upsertChat(entity)
-        entity.toDomain()
+            val participantUids = allMembers.map { it.userId }
+            val payload = mapOf(
+                "participantUids" to participantUids,
+                "creatorUid" to uid,
+                "peerUid" to uid,
+                "creatorName" to me.displayName.take(60).ifBlank { "Elzino User" },
+                "peerName" to cleanName,
+                "creatorPublicKey" to me.publicKey,
+                "peerPublicKey" to me.publicKey,
+                "chatType" to "group",
+                "groupName" to cleanName,
+                "groupColor" to groupColor.coerceIn(0, 7).toLong(),
+                "encryptedGroupKeys" to wrappedKeys,
+                "disappearingSeconds" to 0L,
+                "lastCiphertext" to "",
+                "lastIv" to "",
+                "lastMessageType" to "none",
+                "lastSenderUid" to "",
+                "lastMessageAt" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            val docRef = db.collection("chats").document(chatId)
+            docRef.set(payload).await()
+            val created = docRef.get().await().toObject(ChatThread::class.java, ServerTimestampBehavior.ESTIMATE)
+                ?: ChatThread(
+                    id = chatId,
+                    participantUids = participantUids,
+                    creatorUid = uid,
+                    peerUid = uid,
+                    creatorName = me.displayName,
+                    peerName = cleanName,
+                    creatorPublicKey = me.publicKey,
+                    peerPublicKey = me.publicKey,
+                    chatType = "group",
+                    groupName = cleanName,
+                    groupColor = groupColor.coerceIn(0, 7).toLong(),
+                    encryptedGroupKeys = wrappedKeys,
+                )
+            Result.success(created)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
     // --- ENCRYPTED MESSAGES (TEXT, PHOTO, VOICE, DOCUMENT) ---
@@ -468,45 +477,50 @@ class ElzinoRepository(
         cryptoManager: ElzinoCryptoManager,
         replyTo: ReplyContext? = null,
         forwarded: Boolean = false,
-    ): Result<Unit> = runCatching {
-        val trimmed = plaintext.trim()
-        require(trimmed.isNotEmpty()) { "Message cannot be empty" }
-        val now = System.currentTimeMillis()
-        val encrypted = cryptoManager.encryptText(trimmed, sessionKey)
-        val replyEncrypted = replyTo?.let { cryptoManager.encryptText(it.snippet.take(160), sessionKey) }
+    ): Result<Unit> {
+        var path = "chats/${chat.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val trimmed = plaintext.trim()
+            require(trimmed.isNotEmpty()) { "Message cannot be empty" }
+            val encrypted = cryptoManager.encryptText(trimmed, sessionKey)
+            val replyEncrypted = replyTo?.let { cryptoManager.encryptText(it.snippet.take(160), sessionKey) }
 
-        dao.upsertMessage(
-            MessageEntity(
-                id = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}",
-                chatId = chat.id,
-                senderUid = sender.userId,
-                senderName = sender.displayName,
-                participantUidsCsv = chat.participantUids.toCsv(),
-                messageType = "text",
-                ciphertext = encrypted.ciphertextBase64,
-                iv = encrypted.ivBase64,
-                mediaCiphertext = null,
-                mediaIv = null,
-                mediaWidth = null,
-                mediaHeight = null,
-                mediaMimeType = null,
-                mediaFileName = null,
-                mediaDurationSec = null,
-                replyToId = replyTo?.messageId,
-                replyToSender = replyTo?.senderName,
-                replyToCiphertext = replyEncrypted?.ciphertextBase64,
-                replyToIv = replyEncrypted?.ivBase64,
-                reactionsJson = null,
-                edited = false,
-                forwarded = forwarded,
-                senderPublicKey = sender.publicKey,
-                readByCsv = listOf(sender.userId).toCsv(),
-                deleted = false,
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
-        )
-        updateChatPreview(chat.id, encrypted.ciphertextBase64, encrypted.ivBase64, "text", sender.userId, now)
+            val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            path = "chats/${chat.id}/messages/$msgId"
+            val payload = mapOf(
+                "chatId" to chat.id,
+                "senderUid" to uid,
+                "senderName" to sender.displayName.take(60).ifBlank { "Elzino User" },
+                "participantUids" to chat.participantUids,
+                "messageType" to "text",
+                "ciphertext" to encrypted.ciphertextBase64,
+                "iv" to encrypted.ivBase64,
+                "replyToId" to replyTo?.messageId?.take(128),
+                "replyToSender" to replyTo?.senderName?.take(60),
+                "replyToCiphertext" to replyEncrypted?.ciphertextBase64,
+                "replyToIv" to replyEncrypted?.ivBase64,
+                "edited" to false,
+                "forwarded" to forwarded,
+                "senderPublicKey" to sender.publicKey,
+                "readBy" to listOf(uid),
+                "deleted" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null }
+
+            db.collection("chats").document(chat.id)
+                .collection("messages").document(msgId)
+                .set(payload).await()
+
+            updateChatPreview(chat.id, encrypted.ciphertextBase64, encrypted.ivBase64, "text", uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun sendEncryptedImage(
@@ -517,47 +531,58 @@ class ElzinoRepository(
         sessionKey: SecretKey,
         cryptoManager: ElzinoCryptoManager,
         replyTo: ReplyContext? = null,
-    ): Result<Unit> = runCatching {
-        val now = System.currentTimeMillis()
-        val cleanCaption = caption.trim()
-        val encryptedCaption = cryptoManager.encryptText(cleanCaption, sessionKey)
-        val encryptedMedia = cryptoManager.encryptBytes(media.jpegBytes, sessionKey)
-        val previewLabel = if (cleanCaption.isNotEmpty()) "Photo: $cleanCaption" else "Encrypted photo"
-        val encryptedPreview = cryptoManager.encryptText(previewLabel, sessionKey)
-        val replyEncrypted = replyTo?.let { cryptoManager.encryptText(it.snippet.take(160), sessionKey) }
+    ): Result<Unit> {
+        var path = "chats/${chat.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val cleanCaption = caption.trim()
+            val encryptedCaption = cryptoManager.encryptText(cleanCaption, sessionKey)
+            val encryptedMedia = cryptoManager.encryptBytes(media.jpegBytes, sessionKey)
+            require(encryptedMedia.ciphertextBase64.length <= 650_000) { "Photo is too large to send." }
+            val previewLabel = if (cleanCaption.isNotEmpty()) "Photo: $cleanCaption" else "Photo"
+            val encryptedPreview = cryptoManager.encryptText(previewLabel, sessionKey)
+            val replyEncrypted = replyTo?.let { cryptoManager.encryptText(it.snippet.take(160), sessionKey) }
 
-        dao.upsertMessage(
-            MessageEntity(
-                id = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}",
-                chatId = chat.id,
-                senderUid = sender.userId,
-                senderName = sender.displayName,
-                participantUidsCsv = chat.participantUids.toCsv(),
-                messageType = "image",
-                ciphertext = encryptedCaption.ciphertextBase64,
-                iv = encryptedCaption.ivBase64,
-                mediaCiphertext = encryptedMedia.ciphertextBase64,
-                mediaIv = encryptedMedia.ivBase64,
-                mediaWidth = media.width.toLong(),
-                mediaHeight = media.height.toLong(),
-                mediaMimeType = "image/jpeg",
-                mediaFileName = null,
-                mediaDurationSec = null,
-                replyToId = replyTo?.messageId,
-                replyToSender = replyTo?.senderName,
-                replyToCiphertext = replyEncrypted?.ciphertextBase64,
-                replyToIv = replyEncrypted?.ivBase64,
-                reactionsJson = null,
-                edited = false,
-                forwarded = false,
-                senderPublicKey = sender.publicKey,
-                readByCsv = listOf(sender.userId).toCsv(),
-                deleted = false,
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
-        )
-        updateChatPreview(chat.id, encryptedPreview.ciphertextBase64, encryptedPreview.ivBase64, "image", sender.userId, now)
+            val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            path = "chats/${chat.id}/messages/$msgId"
+            val payload = mapOf(
+                "chatId" to chat.id,
+                "senderUid" to uid,
+                "senderName" to sender.displayName.take(60).ifBlank { "Elzino User" },
+                "participantUids" to chat.participantUids,
+                "messageType" to "image",
+                "ciphertext" to encryptedCaption.ciphertextBase64,
+                "iv" to encryptedCaption.ivBase64,
+                "mediaCiphertext" to encryptedMedia.ciphertextBase64,
+                "mediaIv" to encryptedMedia.ivBase64,
+                "mediaWidth" to media.width.toLong(),
+                "mediaHeight" to media.height.toLong(),
+                "mediaMimeType" to "image/jpeg",
+                "replyToId" to replyTo?.messageId?.take(128),
+                "replyToSender" to replyTo?.senderName?.take(60),
+                "replyToCiphertext" to replyEncrypted?.ciphertextBase64,
+                "replyToIv" to replyEncrypted?.ivBase64,
+                "edited" to false,
+                "forwarded" to false,
+                "senderPublicKey" to sender.publicKey,
+                "readBy" to listOf(uid),
+                "deleted" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null }
+
+            db.collection("chats").document(chat.id)
+                .collection("messages").document(msgId)
+                .set(payload).await()
+
+            updateChatPreview(chat.id, encryptedPreview.ciphertextBase64, encryptedPreview.ivBase64, "image", uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun sendEncryptedVoiceNote(
@@ -567,45 +592,56 @@ class ElzinoRepository(
         sessionKey: SecretKey,
         cryptoManager: ElzinoCryptoManager,
         replyTo: ReplyContext? = null,
-    ): Result<Unit> = runCatching {
-        val now = System.currentTimeMillis()
-        val label = "Voice note (${voiceNote.durationSec}s)"
-        val encryptedLabel = cryptoManager.encryptText(label, sessionKey)
-        val encryptedAudio = cryptoManager.encryptBytes(voiceNote.audioBytes, sessionKey)
-        val replyEncrypted = replyTo?.let { cryptoManager.encryptText(it.snippet.take(160), sessionKey) }
+    ): Result<Unit> {
+        var path = "chats/${chat.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val label = "Voice note (${voiceNote.durationSec}s)"
+            val encryptedLabel = cryptoManager.encryptText(label, sessionKey)
+            val encryptedAudio = cryptoManager.encryptBytes(voiceNote.audioBytes, sessionKey)
+            require(encryptedAudio.ciphertextBase64.length <= 650_000) { "Voice note is too large to send." }
+            val replyEncrypted = replyTo?.let { cryptoManager.encryptText(it.snippet.take(160), sessionKey) }
 
-        dao.upsertMessage(
-            MessageEntity(
-                id = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}",
-                chatId = chat.id,
-                senderUid = sender.userId,
-                senderName = sender.displayName,
-                participantUidsCsv = chat.participantUids.toCsv(),
-                messageType = "audio",
-                ciphertext = encryptedLabel.ciphertextBase64,
-                iv = encryptedLabel.ivBase64,
-                mediaCiphertext = encryptedAudio.ciphertextBase64,
-                mediaIv = encryptedAudio.ivBase64,
-                mediaWidth = null,
-                mediaHeight = null,
-                mediaMimeType = "audio/mp4",
-                mediaFileName = "voice_note.m4a",
-                mediaDurationSec = voiceNote.durationSec.toLong(),
-                replyToId = replyTo?.messageId,
-                replyToSender = replyTo?.senderName,
-                replyToCiphertext = replyEncrypted?.ciphertextBase64,
-                replyToIv = replyEncrypted?.ivBase64,
-                reactionsJson = null,
-                edited = false,
-                forwarded = false,
-                senderPublicKey = sender.publicKey,
-                readByCsv = listOf(sender.userId).toCsv(),
-                deleted = false,
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
-        )
-        updateChatPreview(chat.id, encryptedLabel.ciphertextBase64, encryptedLabel.ivBase64, "audio", sender.userId, now)
+            val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            path = "chats/${chat.id}/messages/$msgId"
+            val payload = mapOf(
+                "chatId" to chat.id,
+                "senderUid" to uid,
+                "senderName" to sender.displayName.take(60).ifBlank { "Elzino User" },
+                "participantUids" to chat.participantUids,
+                "messageType" to "audio",
+                "ciphertext" to encryptedLabel.ciphertextBase64,
+                "iv" to encryptedLabel.ivBase64,
+                "mediaCiphertext" to encryptedAudio.ciphertextBase64,
+                "mediaIv" to encryptedAudio.ivBase64,
+                "mediaMimeType" to "audio/mp4",
+                "mediaFileName" to "voice_note.m4a",
+                "mediaDurationSec" to voiceNote.durationSec.coerceIn(0, 300).toLong(),
+                "replyToId" to replyTo?.messageId?.take(128),
+                "replyToSender" to replyTo?.senderName?.take(60),
+                "replyToCiphertext" to replyEncrypted?.ciphertextBase64,
+                "replyToIv" to replyEncrypted?.ivBase64,
+                "edited" to false,
+                "forwarded" to false,
+                "senderPublicKey" to sender.publicKey,
+                "readBy" to listOf(uid),
+                "deleted" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null }
+
+            db.collection("chats").document(chat.id)
+                .collection("messages").document(msgId)
+                .set(payload).await()
+
+            updateChatPreview(chat.id, encryptedLabel.ciphertextBase64, encryptedLabel.ivBase64, "audio", uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun sendEncryptedDocument(
@@ -615,45 +651,55 @@ class ElzinoRepository(
         sessionKey: SecretKey,
         cryptoManager: ElzinoCryptoManager,
         replyTo: ReplyContext? = null,
-    ): Result<Unit> = runCatching {
-        val now = System.currentTimeMillis()
-        val label = "File: ${document.fileName}"
-        val encryptedLabel = cryptoManager.encryptText(label, sessionKey)
-        val encryptedFile = cryptoManager.encryptBytes(document.bytes, sessionKey)
-        val replyEncrypted = replyTo?.let { cryptoManager.encryptText(it.snippet.take(160), sessionKey) }
+    ): Result<Unit> {
+        var path = "chats/${chat.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val label = "File: ${document.fileName}"
+            val encryptedLabel = cryptoManager.encryptText(label, sessionKey)
+            val encryptedFile = cryptoManager.encryptBytes(document.bytes, sessionKey)
+            require(encryptedFile.ciphertextBase64.length <= 650_000) { "Document exceeds 450 KB limit." }
+            val replyEncrypted = replyTo?.let { cryptoManager.encryptText(it.snippet.take(160), sessionKey) }
 
-        dao.upsertMessage(
-            MessageEntity(
-                id = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}",
-                chatId = chat.id,
-                senderUid = sender.userId,
-                senderName = sender.displayName,
-                participantUidsCsv = chat.participantUids.toCsv(),
-                messageType = "file",
-                ciphertext = encryptedLabel.ciphertextBase64,
-                iv = encryptedLabel.ivBase64,
-                mediaCiphertext = encryptedFile.ciphertextBase64,
-                mediaIv = encryptedFile.ivBase64,
-                mediaWidth = null,
-                mediaHeight = null,
-                mediaMimeType = document.mimeType,
-                mediaFileName = document.fileName,
-                mediaDurationSec = null,
-                replyToId = replyTo?.messageId,
-                replyToSender = replyTo?.senderName,
-                replyToCiphertext = replyEncrypted?.ciphertextBase64,
-                replyToIv = replyEncrypted?.ivBase64,
-                reactionsJson = null,
-                edited = false,
-                forwarded = false,
-                senderPublicKey = sender.publicKey,
-                readByCsv = listOf(sender.userId).toCsv(),
-                deleted = false,
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
-        )
-        updateChatPreview(chat.id, encryptedLabel.ciphertextBase64, encryptedLabel.ivBase64, "file", sender.userId, now)
+            val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            path = "chats/${chat.id}/messages/$msgId"
+            val payload = mapOf(
+                "chatId" to chat.id,
+                "senderUid" to uid,
+                "senderName" to sender.displayName.take(60).ifBlank { "Elzino User" },
+                "participantUids" to chat.participantUids,
+                "messageType" to "file",
+                "ciphertext" to encryptedLabel.ciphertextBase64,
+                "iv" to encryptedLabel.ivBase64,
+                "mediaCiphertext" to encryptedFile.ciphertextBase64,
+                "mediaIv" to encryptedFile.ivBase64,
+                "mediaMimeType" to document.mimeType.take(120),
+                "mediaFileName" to document.fileName.take(160),
+                "replyToId" to replyTo?.messageId?.take(128),
+                "replyToSender" to replyTo?.senderName?.take(60),
+                "replyToCiphertext" to replyEncrypted?.ciphertextBase64,
+                "replyToIv" to replyEncrypted?.ivBase64,
+                "edited" to false,
+                "forwarded" to false,
+                "senderPublicKey" to sender.publicKey,
+                "readBy" to listOf(uid),
+                "deleted" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null }
+
+            db.collection("chats").document(chat.id)
+                .collection("messages").document(msgId)
+                .set(payload).await()
+
+            updateChatPreview(chat.id, encryptedLabel.ciphertextBase64, encryptedLabel.ivBase64, "file", uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
     private suspend fun updateChatPreview(
@@ -662,127 +708,217 @@ class ElzinoRepository(
         iv: String,
         messageType: String,
         senderUid: String,
-        now: Long,
     ) {
-        val existing = dao.getChat(chatId) ?: return
-        dao.upsertChat(
-            existing.copy(
-                lastCiphertext = ciphertext,
-                lastIv = iv,
-                lastMessageType = messageType,
-                lastSenderUid = senderUid,
-                lastMessageAtMs = now,
-                typingUid = null,
-                typingName = null,
-                typingAtMs = null,
-                updatedAtMs = now,
-            )
-        )
+        val path = "chats/$chatId"
+        try {
+            db.collection("chats").document(chatId).update(
+                mapOf(
+                    "lastCiphertext" to ciphertext.take(12_000),
+                    "lastIv" to iv.take(128),
+                    "lastMessageType" to messageType,
+                    "lastSenderUid" to senderUid,
+                    "lastMessageAt" to FieldValue.serverTimestamp(),
+                    "typingUid" to null,
+                    "typingName" to null,
+                    "typingAt" to null,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+        }
     }
 
     // --- REACTIONS, EDITS, RECALL, TYPING, DISAPPEARING, PINS, MUTES, STARS ---
 
     suspend fun toggleReaction(
-        userId: String,
+        chatId: String,
         messageId: String,
+        currentReactions: Map<String, String>,
         emoji: String,
-    ): Result<Unit> = runCatching {
-        val existing = dao.getMessage(messageId) ?: return@runCatching
-        val updated = existing.reactionsJson.toStringMap().toMutableMap()
-        if (updated[userId] == emoji) updated.remove(userId) else updated[userId] = emoji
-        dao.upsertMessage(existing.copy(reactionsJson = updated.toJsonString(), updatedAtMs = System.currentTimeMillis()))
+    ): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val updated = currentReactions.toMutableMap()
+            if (updated[uid] == emoji) updated.remove(uid) else updated[uid] = emoji
+            db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "reactions" to updated,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun editTextMessage(
+        chatId: String,
         messageId: String,
         newPlaintext: String,
         sessionKey: SecretKey,
         cryptoManager: ElzinoCryptoManager,
-    ): Result<Unit> = runCatching {
-        val trimmed = newPlaintext.trim()
-        require(trimmed.isNotEmpty()) { "Edited message cannot be empty" }
-        val existing = dao.getMessage(messageId) ?: return@runCatching
-        val encrypted = cryptoManager.encryptText(trimmed, sessionKey)
-        dao.upsertMessage(
-            existing.copy(
-                ciphertext = encrypted.ciphertextBase64,
-                iv = encrypted.ivBase64,
-                edited = true,
-                updatedAtMs = System.currentTimeMillis(),
-            )
-        )
+    ): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            requireUserId()
+            val trimmed = newPlaintext.trim()
+            require(trimmed.isNotEmpty()) { "Edited message cannot be empty" }
+            val encrypted = cryptoManager.encryptText(trimmed, sessionKey)
+            db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "ciphertext" to encrypted.ciphertextBase64,
+                        "iv" to encrypted.ivBase64,
+                        "edited" to true,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
-    suspend fun recallMessage(messageId: String): Result<Unit> = runCatching {
-        val existing = dao.getMessage(messageId) ?: return@runCatching
-        dao.upsertMessage(
-            existing.copy(
-                deleted = true,
-                ciphertext = "recalled",
-                iv = "recalled_iv_0000",
-                mediaCiphertext = null,
-                mediaIv = null,
-                updatedAtMs = System.currentTimeMillis(),
-            )
-        )
+    suspend fun recallMessage(chatId: String, messageId: String): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            requireUserId()
+            db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "deleted" to true,
+                        "ciphertext" to "recalled",
+                        "iv" to "recalled_iv_0000",
+                        "mediaCiphertext" to null,
+                        "mediaIv" to null,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
-    suspend fun markMessagesRead(userId: String, messageIds: List<String>) {
-        val now = System.currentTimeMillis()
-        messageIds.forEach { id ->
-            val msg = dao.getMessage(id) ?: return@forEach
-            val readers = msg.readByCsv.fromCsv().toMutableList()
-            if (userId !in readers) {
-                readers.add(userId)
-                dao.upsertMessage(msg.copy(readByCsv = readers.toCsv(), updatedAtMs = now))
+    suspend fun markMessagesRead(chatId: String, messageIds: List<String>) {
+        val uid = auth.currentUser?.uid ?: return
+        for (id in messageIds) {
+            val path = "chats/$chatId/messages/$id"
+            try {
+                db.collection("chats").document(chatId)
+                    .collection("messages").document(id)
+                    .update(
+                        mapOf(
+                            "readBy" to FieldValue.arrayUnion(uid),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, path)
             }
         }
     }
 
-    suspend fun setTypingStatus(chatId: String, userId: String, displayName: String, active: Boolean) {
-        val existing = dao.getChat(chatId) ?: return
-        val now = System.currentTimeMillis()
-        dao.upsertChat(
-            existing.copy(
-                typingUid = if (active) userId else null,
-                typingName = if (active) displayName else null,
-                typingAtMs = if (active) now else null,
-                updatedAtMs = now,
-            )
-        )
-    }
-
-    suspend fun setDisappearingTimer(chatId: String, seconds: Long): Result<Unit> = runCatching {
-        val existing = dao.getChat(chatId) ?: return@runCatching
-        dao.upsertChat(existing.copy(disappearingSeconds = seconds, updatedAtMs = System.currentTimeMillis()))
-    }
-
-    suspend fun togglePinChat(userId: String, chatId: String): Result<Boolean> = runCatching {
-        val acc = dao.getAccount(userId) ?: return@runCatching false
-        val pinned = acc.pinnedChatIdsCsv.fromCsv().toMutableList()
-        val nowPinned = if (chatId in pinned) {
-            pinned.remove(chatId)
-            false
-        } else {
-            pinned.add(chatId)
-            true
+    suspend fun setTypingStatus(chatId: String, displayName: String, active: Boolean) {
+        val uid = auth.currentUser?.uid ?: return
+        val path = "chats/$chatId"
+        try {
+            db.collection("chats").document(chatId).update(
+                mapOf(
+                    "typingUid" to if (active) uid else null,
+                    "typingName" to if (active) displayName.take(60) else null,
+                    "typingAt" to if (active) FieldValue.serverTimestamp() else null,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
         }
-        dao.upsertAccount(acc.copy(pinnedChatIdsCsv = pinned.toCsv(), updatedAtMs = System.currentTimeMillis()))
-        nowPinned
     }
 
-    suspend fun toggleMuteChat(userId: String, chatId: String): Result<Boolean> = runCatching {
-        val acc = dao.getAccount(userId) ?: return@runCatching false
-        val muted = acc.mutedChatIdsCsv.fromCsv().toMutableList()
-        val nowMuted = if (chatId in muted) {
-            muted.remove(chatId)
-            false
-        } else {
-            muted.add(chatId)
-            true
+    suspend fun setDisappearingTimer(chatId: String, seconds: Long): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            val safeSeconds = when (seconds) {
+                86_400L, 604_800L -> seconds
+                else -> 0L
+            }
+            db.collection("chats").document(chatId).update(
+                mapOf(
+                    "disappearingSeconds" to safeSeconds,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
         }
-        dao.upsertAccount(acc.copy(mutedChatIdsCsv = muted.toCsv(), updatedAtMs = System.currentTimeMillis()))
-        nowMuted
+    }
+
+    suspend fun togglePinChat(chatId: String, currentlyPinned: Boolean): Result<Boolean> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "users/$uid"
+        return try {
+            val op = if (currentlyPinned) FieldValue.arrayRemove(chatId) else FieldValue.arrayUnion(chatId)
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "pinnedChatIds" to op,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(!currentlyPinned)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleMuteChat(chatId: String, currentlyMuted: Boolean): Result<Boolean> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "users/$uid"
+        return try {
+            val op = if (currentlyMuted) FieldValue.arrayRemove(chatId) else FieldValue.arrayUnion(chatId)
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "mutedChatIds" to op,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(!currentlyMuted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun starMessage(
@@ -792,24 +928,47 @@ class ElzinoRepository(
         senderName: String,
         messageType: String,
         preview: String,
-    ): Result<Unit> = runCatching {
-        val now = System.currentTimeMillis()
-        dao.upsertStarred(
-            StarredEntity(
-                id = messageId,
-                chatId = chatId,
-                chatTitle = chatTitle.take(60),
-                senderName = senderName.take(60),
-                messageType = messageType,
-                preview = preview.take(500),
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
-        )
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "users/$uid/starred/$messageId"
+        return try {
+            val safeType = if (messageType in listOf("text", "image", "audio", "file")) messageType else "text"
+            db.collection("users").document(uid)
+                .collection("starred").document(messageId)
+                .set(
+                    mapOf(
+                        "chatId" to chatId.take(128),
+                        "chatTitle" to chatTitle.take(80).ifBlank { "Chat" },
+                        "senderName" to senderName.take(80).ifBlank { "User" },
+                        "messageType" to safeType,
+                        "preview" to preview.take(500),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
-    suspend fun unstarMessage(starId: String) {
-        dao.deleteStarred(starId)
+    suspend fun unstarMessage(starId: String): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "users/$uid/starred/$starId"
+        return try {
+            db.collection("users").document(uid)
+                .collection("starred").document(starId)
+                .delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
     }
 
     // --- 24-HOUR STATUS / STORIES ---
@@ -818,171 +977,243 @@ class ElzinoRepository(
         author: DirectoryProfile,
         text: String,
         bgColorIndex: Int,
-    ): Result<Unit> = runCatching {
-        val clean = text.trim().take(400)
-        require(clean.isNotEmpty()) { "Status text cannot be empty" }
-        val now = System.currentTimeMillis()
-        dao.upsertStatus(
-            StatusEntity(
-                id = "st_${UUID.randomUUID().toString().replace("-", "").take(14)}",
-                userId = author.userId,
-                authorName = author.displayName,
-                authorColor = author.avatarColor,
-                statusType = "text",
-                text = clean,
-                bgColorIndex = bgColorIndex.coerceIn(0, 7).toLong(),
-                imageBase64 = null,
-                discoverable = true,
-                viewerUidsCsv = "",
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
-        )
+    ): Result<Unit> {
+        var path = "statuses"
+        return try {
+            val uid = requireUserId()
+            val clean = text.trim().take(400)
+            require(clean.isNotEmpty()) { "Status text cannot be empty" }
+            val statusId = "st_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            path = "statuses/$statusId"
+            db.collection("statuses").document(statusId).set(
+                mapOf(
+                    "userId" to uid,
+                    "authorName" to author.displayName.take(60).ifBlank { "Elzino User" },
+                    "authorColor" to author.avatarColor.coerceIn(0L, 7L),
+                    "statusType" to "text",
+                    "text" to clean,
+                    "bgColorIndex" to bgColorIndex.coerceIn(0, 7).toLong(),
+                    "discoverable" to true,
+                    "viewerUids" to emptyList<String>(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun postImageStatus(
         author: DirectoryProfile,
         media: PreparedMedia,
         caption: String,
-    ): Result<Unit> = runCatching {
-        val now = System.currentTimeMillis()
-        val imgB64 = Base64.encodeToString(media.jpegBytes, Base64.NO_WRAP)
-        dao.upsertStatus(
-            StatusEntity(
-                id = "st_${UUID.randomUUID().toString().replace("-", "").take(14)}",
-                userId = author.userId,
-                authorName = author.displayName,
-                authorColor = author.avatarColor,
-                statusType = "image",
-                text = caption.trim().take(400),
-                bgColorIndex = 0L,
-                imageBase64 = imgB64,
-                discoverable = true,
-                viewerUidsCsv = "",
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
-        )
-    }
-
-    suspend fun markStatusViewed(statusId: String, viewerUid: String) {
-        val st = dao.getStatus(statusId) ?: return
-        val viewers = st.viewerUidsCsv.fromCsv().toMutableList()
-        if (viewerUid !in viewers) {
-            viewers.add(viewerUid)
-            dao.upsertStatus(st.copy(viewerUidsCsv = viewers.toCsv(), updatedAtMs = System.currentTimeMillis()))
+    ): Result<Unit> {
+        var path = "statuses"
+        return try {
+            val uid = requireUserId()
+            val imgB64 = Base64.encodeToString(media.jpegBytes, Base64.NO_WRAP)
+            require(imgB64.length <= 650_000) { "Photo is too large for Status." }
+            val statusId = "st_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            path = "statuses/$statusId"
+            db.collection("statuses").document(statusId).set(
+                mapOf(
+                    "userId" to uid,
+                    "authorName" to author.displayName.take(60).ifBlank { "Elzino User" },
+                    "authorColor" to author.avatarColor.coerceIn(0L, 7L),
+                    "statusType" to "image",
+                    "text" to caption.trim().take(400),
+                    "bgColorIndex" to 0L,
+                    "imageBase64" to imgB64,
+                    "discoverable" to true,
+                    "viewerUids" to emptyList<String>(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
         }
     }
 
-    suspend fun deleteStatus(statusId: String) {
-        dao.deleteStatus(statusId)
+    suspend fun markStatusViewed(statusId: String): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val path = "statuses/$statusId"
+        return try {
+            db.collection("statuses").document(statusId).update(
+                mapOf(
+                    "viewerUids" to FieldValue.arrayUnion(uid),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteStatus(statusId: String): Result<Unit> {
+        val path = "statuses/$statusId"
+        return try {
+            requireUserId()
+            db.collection("statuses").document(statusId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
     }
 
     // --- VOICE & VIDEO CALLS ---
 
     suspend fun startCall(
-        callerUid: String,
         callerName: String,
         calleeUid: String,
         calleeName: String,
         callType: String,
-    ): Result<String> = runCatching {
-        val id = "call_${UUID.randomUUID().toString().replace("-", "").take(14)}"
-        val now = System.currentTimeMillis()
-        dao.upsertCall(
-            CallEntity(
-                id = id,
-                participantUidsCsv = listOf(callerUid, calleeUid).toCsv(),
-                callerUid = callerUid,
-                calleeUid = calleeUid,
-                callerName = callerName,
-                calleeName = calleeName,
-                callType = if (callType == "video") "video" else "voice",
-                status = "ringing",
-                durationSec = 0L,
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
-        )
-        id
+    ): Result<String> {
+        var path = "calls"
+        return try {
+            val uid = requireUserId()
+            val id = "call_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            path = "calls/$id"
+            db.collection("calls").document(id).set(
+                mapOf(
+                    "participantUids" to listOf(uid, calleeUid),
+                    "callerUid" to uid,
+                    "calleeUid" to calleeUid,
+                    "callerName" to callerName.take(60).ifBlank { "Elzino User" },
+                    "calleeName" to calleeName.take(60).ifBlank { "Friend" },
+                    "callType" to if (callType == "video") "video" else "voice",
+                    "status" to "ringing",
+                    "durationSec" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
-    suspend fun updateCallStatus(callId: String, status: String, durationSec: Int) {
-        val call = dao.getCall(callId) ?: return
-        dao.upsertCall(
-            call.copy(
-                status = status,
-                durationSec = durationSec.coerceAtLeast(0).toLong(),
-                updatedAtMs = System.currentTimeMillis(),
-            )
-        )
+    suspend fun updateCallStatus(callId: String, status: String, durationSec: Int): Result<Unit> {
+        val path = "calls/$callId"
+        return try {
+            requireUserId()
+            val safeStatus = if (status in listOf("ringing", "connected", "ended", "declined", "missed")) status else "ended"
+            db.collection("calls").document(callId).update(
+                mapOf(
+                    "status" to safeStatus,
+                    "durationSec" to durationSec.coerceIn(0, 86_400).toLong(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
-    // --- PROFILE, ACCOUNT & SECRET MANI$OFT VAULT CONTROLS ---
+    // --- PROFILE, ACCOUNT & SECRET MANI$OFT PANEL SETTINGS ---
 
     suspend fun updateProfile(
-        uid: String,
         displayName: String,
         handle: String,
         statusBio: String,
         avatarColor: Int,
         discoverable: Boolean,
-    ): Result<Unit> = runCatching {
-        val existing = dao.getProfile(uid) ?: return@runCatching
-        val cleanName = displayName.trim().ifBlank { existing.displayName }.take(60)
-        val cleanHandle = sanitizeHandle(handle.ifBlank { existing.handle })
-        dao.upsertProfile(
-            existing.copy(
-                displayName = cleanName,
-                handle = cleanHandle,
-                statusBio = statusBio.trim().take(140),
-                avatarColor = avatarColor.coerceIn(0, 7).toLong(),
-                discoverable = discoverable,
-                updatedAtMs = System.currentTimeMillis(),
-            )
-        )
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "directory/$uid"
+        return try {
+            val cleanName = displayName.trim().take(60)
+            require(cleanName.isNotEmpty()) { "Name cannot be empty" }
+            val cleanHandle = sanitizeHandle(handle.ifBlank { cleanName })
+            db.collection("directory").document(uid).update(
+                mapOf(
+                    "displayName" to cleanName,
+                    "handle" to cleanHandle,
+                    "statusBio" to statusBio.trim().take(140),
+                    "avatarColor" to avatarColor.coerceIn(0, 7).toLong(),
+                    "discoverable" to discoverable,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun updateAccountSettings(
-        uid: String,
         dataSaverEnabled: Boolean,
         readReceiptsEnabled: Boolean,
-    ) {
-        val acc = dao.getAccount(uid) ?: return
-        dao.upsertAccount(
-            acc.copy(
-                dataSaverEnabled = dataSaverEnabled,
-                readReceiptsEnabled = readReceiptsEnabled,
-                updatedAtMs = System.currentTimeMillis(),
-            )
-        )
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "users/$uid"
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "dataSaverEnabled" to dataSaverEnabled,
+                    "readReceiptsEnabled" to readReceiptsEnabled,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun updateSecretPanelSettings(
-        uid: String,
         newPin: String,
         stealthMode: Boolean,
-    ): Result<Unit> = runCatching {
-        val acc = dao.getAccount(uid) ?: return@runCatching
-        val cleanPin = newPin.trim().take(32)
-        require(cleanPin.length >= 4) { "Secret passcode must be at least 4 characters" }
-        dao.upsertAccount(
-            acc.copy(
-                secretPin = cleanPin,
-                stealthMode = stealthMode,
-                updatedAtMs = System.currentTimeMillis(),
-            )
-        )
-    }
-
-    suspend fun purgeAllVaultData() {
-        dao.clearAllMessages()
-        dao.clearAllChats()
-        dao.clearAllStarred()
-        dao.clearAllStatuses()
-        dao.clearAllCalls()
-        dao.clearAllProfiles()
-        dao.clearAllAccounts()
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "users/$uid"
+        return try {
+            val cleanPin = newPin.trim().take(32)
+            require(cleanPin.length >= 4) { "Secret passcode must be at least 4 characters" }
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "secretPin" to cleanPin,
+                    "stealthMode" to stealthMode,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
     private fun sanitizeHandle(raw: String): String {
@@ -990,131 +1221,3 @@ class ElzinoRepository(
         return if (cleaned.length >= 3) cleaned.take(32) else "elo_zino"
     }
 }
-
-// --- Entity -> Domain Mappers ---
-
-private fun UserAccountEntity.toDomain() = UserAccount(
-    id = userId,
-    userId = userId,
-    email = email,
-    secretPin = secretPin,
-    stealthMode = stealthMode,
-    dataSaverEnabled = dataSaverEnabled,
-    readReceiptsEnabled = readReceiptsEnabled,
-    pinnedChatIds = pinnedChatIdsCsv.fromCsv(),
-    mutedChatIds = mutedChatIdsCsv.fromCsv(),
-    createdAtMs = createdAtMs,
-    updatedAtMs = updatedAtMs,
-)
-
-private fun ProfileEntity.toDomain() = DirectoryProfile(
-    id = userId,
-    userId = userId,
-    displayName = displayName,
-    handle = handle,
-    statusBio = statusBio,
-    avatarColor = avatarColor,
-    publicKey = publicKey,
-    keyFingerprint = keyFingerprint,
-    discoverable = discoverable,
-    online = online,
-    lastSeenMs = lastSeenMs,
-    createdAtMs = createdAtMs,
-    updatedAtMs = updatedAtMs,
-)
-
-private fun ChatEntity.toDomain() = ChatThread(
-    id = id,
-    participantUids = participantUidsCsv.fromCsv(),
-    creatorUid = creatorUid,
-    peerUid = peerUid,
-    creatorName = creatorName,
-    peerName = peerName,
-    creatorPublicKey = creatorPublicKey,
-    peerPublicKey = peerPublicKey,
-    chatType = chatType,
-    groupName = groupName,
-    groupColor = groupColor,
-    encryptedGroupKeys = encryptedGroupKeysJson?.toStringMap()?.ifEmpty { null },
-    disappearingSeconds = disappearingSeconds,
-    typingUid = typingUid,
-    typingName = typingName,
-    typingAtMs = typingAtMs,
-    lastCiphertext = lastCiphertext,
-    lastIv = lastIv,
-    lastMessageType = lastMessageType,
-    lastSenderUid = lastSenderUid,
-    lastMessageAtMs = lastMessageAtMs,
-    createdAtMs = createdAtMs,
-    updatedAtMs = updatedAtMs,
-)
-
-private fun MessageEntity.toDomain() = EncryptedMessage(
-    id = id,
-    chatId = chatId,
-    senderUid = senderUid,
-    senderName = senderName,
-    participantUids = participantUidsCsv.fromCsv(),
-    messageType = messageType,
-    ciphertext = ciphertext,
-    iv = iv,
-    mediaCiphertext = mediaCiphertext,
-    mediaIv = mediaIv,
-    mediaWidth = mediaWidth,
-    mediaHeight = mediaHeight,
-    mediaMimeType = mediaMimeType,
-    mediaFileName = mediaFileName,
-    mediaDurationSec = mediaDurationSec,
-    replyToId = replyToId,
-    replyToSender = replyToSender,
-    replyToCiphertext = replyToCiphertext,
-    replyToIv = replyToIv,
-    reactions = reactionsJson?.toStringMap()?.ifEmpty { null },
-    edited = edited,
-    forwarded = forwarded,
-    senderPublicKey = senderPublicKey,
-    readBy = readByCsv.fromCsv(),
-    deleted = deleted,
-    createdAtMs = createdAtMs,
-    updatedAtMs = updatedAtMs,
-)
-
-private fun StarredEntity.toDomain() = StarredMessage(
-    id = id,
-    chatId = chatId,
-    chatTitle = chatTitle,
-    senderName = senderName,
-    messageType = messageType,
-    preview = preview,
-    createdAtMs = createdAtMs,
-    updatedAtMs = updatedAtMs,
-)
-
-private fun StatusEntity.toDomain() = StatusUpdate(
-    id = id,
-    userId = userId,
-    authorName = authorName,
-    authorColor = authorColor,
-    statusType = statusType,
-    text = text,
-    bgColorIndex = bgColorIndex,
-    imageBase64 = imageBase64,
-    discoverable = discoverable,
-    viewerUids = viewerUidsCsv.fromCsv(),
-    createdAtMs = createdAtMs,
-    updatedAtMs = updatedAtMs,
-)
-
-private fun CallEntity.toDomain() = CallSession(
-    id = id,
-    participantUids = participantUidsCsv.fromCsv(),
-    callerUid = callerUid,
-    calleeUid = calleeUid,
-    callerName = callerName,
-    calleeName = calleeName,
-    callType = callType,
-    status = status,
-    durationSec = durationSec,
-    createdAtMs = createdAtMs,
-    updatedAtMs = updatedAtMs,
-)

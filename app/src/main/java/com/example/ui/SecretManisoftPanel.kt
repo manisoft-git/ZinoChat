@@ -2,9 +2,7 @@ package com.example.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,23 +19,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -62,7 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.data.DirectoryProfile
+import com.example.data.DEFAULT_SECRET_PIN
 import com.example.data.RawCipherRecord
 import com.example.data.UserAccount
 import com.example.data.VaultStats
@@ -94,7 +86,7 @@ fun SecretPinGateDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Enter your Secret Vault PIN to open the hidden Mani\$oft control console.",
+                    text = "Enter your Secret Passcode to unlock the hidden Mani\$oft control console.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -145,27 +137,16 @@ fun ManisoftSecretPanelDialog(
     userAccount: UserAccount?,
     keyFingerprint: String,
     vaultStats: VaultStats,
-    contacts: List<DirectoryProfile>,
     rawCipherRecords: List<RawCipherRecord>,
-    onAddContact: (name: String, handle: String, bio: String, color: Int) -> Unit,
-    onToggleContactOnline: (peerUid: String) -> Unit,
-    onSendTestMessageFromPeer: (DirectoryProfile, String) -> Unit,
-    onTriggerIncomingCall: (DirectoryProfile, String) -> Unit,
     onSaveSecretSettings: (newPin: String, stealthMode: Boolean) -> Unit,
-    onPurgeVault: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val elzinoColors = LocalElzinoColors.current
-    var selectedSection by remember { mutableIntStateOf(0) } // 0 = Console, 1 = Ciphertext, 2 = Security
-    var newContactName by remember { mutableStateOf("") }
-    var newContactHandle by remember { mutableStateOf("") }
-    var testMsgTarget by remember { mutableStateOf<DirectoryProfile?>(null) }
-    var testMsgDraft by remember { mutableStateOf("Hey Elo Zino! Encrypted from Mani\$oft Vault.") }
+    var selectedSection by remember { mutableIntStateOf(0) } // 0 = Overview, 1 = Ciphertext, 2 = Security
     var newPin by remember(userAccount?.secretPin) {
-        mutableStateOf(userAccount?.secretPin?.ifBlank { com.example.data.DEFAULT_SECRET_PIN } ?: com.example.data.DEFAULT_SECRET_PIN)
+        mutableStateOf(userAccount?.secretPin?.ifBlank { DEFAULT_SECRET_PIN } ?: DEFAULT_SECRET_PIN)
     }
     var stealthMode by remember(userAccount?.stealthMode) { mutableStateOf(userAccount?.stealthMode ?: false) }
-    var confirmPurge by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -204,7 +185,7 @@ fun ManisoftSecretPanelDialog(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Local E2EE Vault Console • Zero Cloud",
+                            text = "Multi-Phone E2EE Sync Console",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -220,7 +201,7 @@ fun ManisoftSecretPanelDialog(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                listOf("Console", "Ciphertext", "Security").forEachIndexed { idx, label ->
+                listOf("Overview", "Ciphertext", "Security").forEachIndexed { idx, label ->
                     SegmentedButton(
                         selected = selectedSection == idx,
                         onClick = { selectedSection = idx },
@@ -240,7 +221,6 @@ fun ManisoftSecretPanelDialog(
             ) {
                 when (selectedSection) {
                     0 -> {
-                        // Vault Telemetry Grid
                         item {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
@@ -250,20 +230,20 @@ fun ManisoftSecretPanelDialog(
                             ) {
                                 Column(
                                     modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Text("Local SQLite Vault Telemetry", style = MaterialTheme.typography.titleMedium)
+                                    Text("Live Cloud Sync Telemetry", style = MaterialTheme.typography.titleMedium)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         StatPill("Chats", vaultStats.totalChats.toString())
-                                        StatPill("Messages", vaultStats.totalMessages.toString())
-                                        StatPill("Contacts", vaultStats.totalContacts.toString())
+                                        StatPill("People", vaultStats.totalContacts.toString())
+                                        StatPill("Stories", vaultStats.totalStatuses.toString())
                                         StatPill("Calls", vaultStats.totalCalls.toString())
                                     }
                                     Text(
-                                        text = "Key Fingerprint: $keyFingerprint",
+                                        text = "Device Key Fingerprint:\n$keyFingerprint",
                                         fontFamily = JetBrainsMonoFamily,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
@@ -271,119 +251,9 @@ fun ManisoftSecretPanelDialog(
                                 }
                             }
                         }
-
-                        // Quick Provision Local E2EE Contact
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Provision E2EE Contact", style = MaterialTheme.typography.titleMedium)
-                                    }
-                                    OutlinedTextField(
-                                        value = newContactName,
-                                        onValueChange = { if (it.length <= 60) newContactName = it },
-                                        label = { Text("Contact Name") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(12.dp),
-                                    )
-                                    OutlinedTextField(
-                                        value = newContactHandle,
-                                        onValueChange = { if (it.length <= 32) newContactHandle = it },
-                                        label = { Text("Handle (optional)") },
-                                        prefix = { Text("@") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(12.dp),
-                                    )
-                                    Button(
-                                        onClick = {
-                                            val colorIdx = (contacts.size + 1) % 8
-                                            onAddContact(newContactName, newContactHandle, "Verified Mani\$oft Contact", colorIdx)
-                                            newContactName = ""
-                                            newContactHandle = ""
-                                        },
-                                        enabled = newContactName.isNotBlank(),
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(12.dp),
-                                    ) {
-                                        Text("Generate ECDH Keys & Add Contact")
-                                    }
-                                }
-                            }
-                        }
-
-                        // Active Contacts Interactive Controls
-                        if (contacts.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Contact Controls (Test Incoming E2EE & Calls)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            items(contacts, key = { it.userId }) { peer ->
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        MonogramAvatar(
-                                            name = peer.displayName,
-                                            colorIndex = peer.avatarColor.toInt(),
-                                            size = 40.dp,
-                                            showOnlineDot = peer.online,
-                                            modifier = Modifier.clickable { onToggleContactOnline(peer.userId) },
-                                        )
-                                        Spacer(Modifier.width(10.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(peer.displayName, style = MaterialTheme.typography.titleSmall)
-                                            Text(
-                                                text = "@${peer.handle} • ${if (peer.online) "Online" else "Offline"}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        IconButton(onClick = { testMsgTarget = peer }) {
-                                            Icon(
-                                                Icons.AutoMirrored.Filled.Send,
-                                                contentDescription = "Receive test encrypted message",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                            )
-                                        }
-                                        IconButton(onClick = {
-                                            onTriggerIncomingCall(peer, "voice")
-                                            onDismiss()
-                                        }) {
-                                            Icon(
-                                                Icons.Filled.Call,
-                                                contentDescription = "Trigger incoming call",
-                                                tint = elzinoColors.goldBadge,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     1 -> {
-                        // Live AES-256-GCM Ciphertext Inspector
                         item {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
@@ -397,7 +267,7 @@ fun ManisoftSecretPanelDialog(
                                     Icon(Icons.Filled.Lock, contentDescription = null, tint = elzinoColors.goldBadge)
                                     Spacer(Modifier.width(10.dp))
                                     Text(
-                                        text = "Live view of raw AES-256-GCM ciphertexts stored inside Room SQLite. No plaintext is written to disk.",
+                                        text = "Live AES-256-GCM ciphertexts synced over Cloud Firestore for the currently opened chat. Zero plaintext leaves your device.",
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
@@ -406,7 +276,7 @@ fun ManisoftSecretPanelDialog(
                         if (rawCipherRecords.isEmpty()) {
                             item {
                                 Text(
-                                    text = "No encrypted records yet. Send a message in any chat to inspect its live AES-256-GCM ciphertext here.",
+                                    text = "Open any chat and send a message to inspect its live AES-256-GCM ciphertext here.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(12.dp),
@@ -458,7 +328,6 @@ fun ManisoftSecretPanelDialog(
                     }
 
                     2 -> {
-                        // Vault Security & Stealth Controls
                         item {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
@@ -473,7 +342,7 @@ fun ManisoftSecretPanelDialog(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Filled.Security, contentDescription = null, tint = elzinoColors.goldBadge)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Secret Panel PIN & Stealth Mode", style = MaterialTheme.typography.titleMedium)
+                                        Text("Secret Panel Passcode & Stealth", style = MaterialTheme.typography.titleMedium)
                                     }
 
                                     OutlinedTextField(
@@ -497,7 +366,7 @@ fun ManisoftSecretPanelDialog(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text("Stealth Preview Mode", style = MaterialTheme.typography.titleSmall)
                                             Text(
-                                                text = "Mask message previews on the Chats list screen for shoulder-surfing privacy",
+                                                text = "Hide message previews on the Chats list screen for extra privacy",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
@@ -509,7 +378,7 @@ fun ManisoftSecretPanelDialog(
                                         onClick = { onSaveSecretSettings(newPin, stealthMode) },
                                         enabled = newPin.length >= 4,
                                         modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                     ) {
                                         Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
@@ -518,79 +387,11 @@ fun ManisoftSecretPanelDialog(
                                 }
                             }
                         }
-
-                        item {
-                            OutlinedButton(
-                                onClick = { confirmPurge = true },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed),
-                                border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.6f)),
-                            ) {
-                                Icon(Icons.Filled.DeleteForever, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Emergency Purge Local Vault")
-                            }
-                        }
                     }
                 }
                 item { Spacer(Modifier.height(24.dp)) }
             }
         }
-    }
-
-    val peerForMsg = testMsgTarget
-    if (peerForMsg != null) {
-        AlertDialog(
-            onDismissRequest = { testMsgTarget = null },
-            title = { Text("Receive E2EE Message from ${peerForMsg.displayName}") },
-            text = {
-                OutlinedTextField(
-                    value = testMsgDraft,
-                    onValueChange = { testMsgDraft = it },
-                    label = { Text("Message encrypted with peer's ECDH key") },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSendTestMessageFromPeer(peerForMsg, testMsgDraft)
-                        testMsgTarget = null
-                    },
-                    enabled = testMsgDraft.isNotBlank(),
-                ) {
-                    Text("Deliver Encrypted")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { testMsgTarget = null }) { Text("Cancel") }
-            },
-        )
-    }
-
-    if (confirmPurge) {
-        AlertDialog(
-            onDismissRequest = { confirmPurge = false },
-            icon = { Icon(Icons.Filled.DeleteForever, contentDescription = null, tint = ErrorRed) },
-            title = { Text("Purge all local Elzino data?") },
-            text = { Text("This permanently deletes all local chats, encrypted messages, voice notes, statuses, and calls on this device.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmPurge = false
-                    onPurgeVault()
-                    onDismiss()
-                }) {
-                    Text("Purge Now", color = ErrorRed)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmPurge = false }) { Text("Cancel") }
-            },
-        )
     }
 }
 

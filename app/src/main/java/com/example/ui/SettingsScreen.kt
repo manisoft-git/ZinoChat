@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DataSaverOn
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
@@ -69,6 +70,7 @@ fun SettingsScreen(
     userAccount: UserAccount?,
     starredCount: Int,
     onOpenStarred: () -> Unit,
+    onInviteFriends: () -> Unit,
     onSaveProfile: (displayName: String, handle: String, statusBio: String, avatarColor: Int, discoverable: Boolean) -> Unit,
     onUpdateAccountSettings: (dataSaverEnabled: Boolean, readReceiptsEnabled: Boolean) -> Unit,
     onSignOutClick: () -> Unit,
@@ -93,7 +95,7 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState()),
         ) {
-            // Clean WhatsApp-style Header
+            // Clean Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -108,7 +110,7 @@ fun SettingsScreen(
                 )
             }
 
-            // Profile Row (Tap to edit, just like WhatsApp)
+            // Profile Row (Tap to edit)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -139,10 +141,10 @@ fun SettingsScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!userAccount?.email.isNullOrBlank()) {
+                    if (!ownProfile?.handle.isNullOrBlank()) {
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = userAccount?.email.orEmpty(),
+                            text = "@${ownProfile?.handle.orEmpty()}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
@@ -163,6 +165,16 @@ fun SettingsScreen(
                 modifier = Modifier.padding(vertical = 4.dp),
             )
 
+            // Invite & Share Elzino with Friends
+            SettingsActionRow(
+                icon = Icons.Filled.Share,
+                title = "Invite a friend",
+                subtitle = "Share Elzino so friends can chat with you",
+                iconTint = MaterialTheme.colorScheme.primary,
+                onClick = onInviteFriends,
+                modifier = Modifier.testTag("settings_invite_friends"),
+            )
+
             // Starred Messages
             SettingsActionRow(
                 icon = Icons.Filled.Star,
@@ -172,7 +184,7 @@ fun SettingsScreen(
                 modifier = Modifier.testTag("settings_starred_card"),
             )
 
-            // Privacy: Read Receipts
+            // Read Receipts
             SettingsSwitchRow(
                 icon = Icons.Filled.Visibility,
                 title = "Read receipts",
@@ -182,10 +194,10 @@ fun SettingsScreen(
                 switchTestTag = "read_receipts_switch",
             )
 
-            // Storage and Data: Photo Compression
+            // Storage & Data
             SettingsSwitchRow(
                 icon = Icons.Filled.DataSaverOn,
-                title = "Storage and data",
+                title = "Data saver",
                 subtitle = "Use less data when sending photos",
                 checked = dataSaverEnabled,
                 onCheckedChange = { onUpdateAccountSettings(it, readReceiptsEnabled) },
@@ -220,7 +232,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.error,
                     )
                     Text(
-                        text = "Switch Google account or sign in again",
+                        text = userAccount?.email ?: "Switch Google account",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -389,6 +401,7 @@ private fun SettingsActionRow(
     subtitle: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     Row(
         modifier = modifier
@@ -400,7 +413,7 @@ private fun SettingsActionRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = iconTint,
             modifier = Modifier.size(24.dp),
         )
         Spacer(Modifier.width(18.dp))

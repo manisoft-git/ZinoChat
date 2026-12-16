@@ -23,9 +23,12 @@ import com.example.data.UiState
 import com.example.data.UserAccount
 import com.example.data.VaultStats
 import com.example.data.VoiceNoteManager
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -70,40 +73,65 @@ class ElzinoViewModel(
     private val _recordingSeconds = MutableStateFlow(0)
     val recordingSeconds: StateFlow<Int> = _recordingSeconds.asStateFlow()
 
+    private val _rawCipherRecords = MutableStateFlow<List<RawCipherRecord>>(emptyList())
+    val rawCipherRecords: StateFlow<List<RawCipherRecord>> = _rawCipherRecords.asStateFlow()
+
     val playingVoiceMessageId: StateFlow<String?> = voiceNoteManager.playingMessageId
 
     private var recordingTimerJob: Job? = null
     private var typingDebounceJob: Job? = null
 
+    init {
+        viewModelScope.launch {
+            repository.bootstrapAuthenticatedUser(identityKeys, cryptoManager)
+                .onFailure { Log.w(TAG, "Bootstrap warning: ${it.localizedMessage}") }
+        }
+    }
+
+    private fun <T> Flow<T>.toUiState(
+        fallbackError: String,
+    ): StateFlow<UiState<T>> = map<T, UiState<T>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val root = firestoreError ?: error
+            Log.w(TAG, fallbackError, root)
+            emit(UiState.Error(root.message ?: fallbackError))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+    private fun <T> Flow<T>.safeCatchDefault(defaultValue: T, label: String): StateFlow<T> =
+        catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w(TAG, "$label stream error", firestoreError ?: error)
+            emit(defaultValue)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), defaultValue)
+
     val isOnline: StateFlow<Boolean> = networkMonitor.observeOnlineStatus()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), true)
 
     val userAccount: StateFlow<UserAccount?> = repository.observeUserAccount(currentUserId)
-        .catch { Log.w(TAG, "account error", it); emit(null) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+        .safeCatchDefault(null, "userAccount")
 
-    val starredMessages: StateFlow<List<StarredMessage>> = repository.observeStarredMessages()
-        .catch { Log.w(TAG, "starred error", it); emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+    val starredMessages: StateFlow<List<StarredMessage>> = repository.observeStarredMessages(currentUserId)
+        .safeCatchDefault(emptyList(), "starredMessages")
 
     val ownProfile: StateFlow<DirectoryProfile?> = repository.observeOwnDirectory(currentUserId)
-        .catch { Log.w(TAG, "ownProfile error", it); emit(null) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+        .safeCatchDefault(null, "ownProfile")
 
-    val directoryState: StateFlow<UiState<List<DirectoryProfile>>> = repository.observeDirectory()
-        .map<List<DirectoryProfile>, UiState<List<DirectoryProfile>>> { UiState.Success(it) }
-        .catch { emit(UiState.Error(it.message ?: "Failed to load local directory")) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+    val directoryState: StateFlow<UiState<List<DirectoryProfile>>> = repository.observeDirectory(currentUserId)
+        .toUiState("Unable to load people directory")
 
-    val statusesState: StateFlow<UiState<List<StatusUpdate>>> = repository.observeActiveStatuses()
-        .map<List<StatusUpdate>, UiState<List<StatusUpdate>>> { UiState.Success(it) }
-        .catch { emit(UiState.Error(it.message ?: "Failed to load Status updates")) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+    val statusesState: StateFlow<UiState<List<StatusUpdate>>> = repository.observeActiveStatuses(currentUserId)
+        .toUiState("Unable to load updates")
 
-    val callsState: StateFlow<UiState<List<CallSession>>> = repository.observeCalls()
-        .map<List<CallSession>, UiState<List<CallSession>>> { UiState.Success(it) }
-        .catch { emit(UiState.Error(it.message ?: "Failed to load Calls")) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+    val callsState: StateFlow<UiState<List<CallSession>>> = repository.observeCalls(currentUserId)
+        .toUiState("Unable to load calls")
 
     val activeCallSession: StateFlow<CallSession?> = callsState
         .map { state ->
@@ -113,43 +141,36 @@ class ElzinoViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
 
-    val rawCipherRecords: StateFlow<List<RawCipherRecord>> = repository.observeRecentRawCipherRecords()
-        .catch { emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
-
     val chatsState: StateFlow<UiState<List<ChatListItem>>> = combine(
-        repository.observeChats(),
+        repository.observeChats(currentUserId),
         directoryState,
         userAccount,
     ) { threads, dirState, account ->
         val directoryByUid = (dirState as? UiState.Success)?.data?.associateBy { it.userId }.orEmpty()
         val pinnedSet = account?.pinnedChatIds?.toSet().orEmpty()
         val mutedSet = account?.mutedChatIds?.toSet().orEmpty()
-        threads.filter { currentUserId in it.participantUids }.map { thread ->
+        threads.map { thread ->
             mapThreadToChatListItem(thread, directoryByUid, pinnedSet, mutedSet)
         }.sortedWith(
             compareByDescending<ChatListItem> { it.isPinned }
                 .thenByDescending { it.thread.lastMessageAtMs }
         )
-    }
-        .map<List<ChatListItem>, UiState<List<ChatListItem>>> { UiState.Success(it) }
-        .catch { emit(UiState.Error(it.message ?: "Failed to load encrypted chats")) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+    }.toUiState("Unable to load chats")
 
     val vaultStats: StateFlow<VaultStats> = combine(
         chatsState,
-        repository.observeMessageCount(),
         directoryState,
         statusesState,
         callsState,
-    ) { chats, msgCount, dir, statuses, calls ->
+        starredMessages,
+    ) { chats, dir, statuses, calls, starred ->
         VaultStats(
             totalChats = (chats as? UiState.Success)?.data?.size ?: 0,
-            totalMessages = msgCount,
+            totalMessages = _rawCipherRecords.value.size,
             totalContacts = ((dir as? UiState.Success)?.data?.count { it.userId != currentUserId }) ?: 0,
             totalStatuses = (statuses as? UiState.Success)?.data?.size ?: 0,
             totalCalls = (calls as? UiState.Success)?.data?.size ?: 0,
-            totalStarred = starredMessages.value.size,
+            totalStarred = starred.size,
         )
     }.stateIn(
         viewModelScope,
@@ -172,8 +193,20 @@ class ElzinoViewModel(
             } else {
                 val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey)
                 val disappearingSec = chatItem.disappearingSeconds
-                repository.observeMessages(chatItem.thread.id)
+                repository.observeMessages(chatItem.thread.id, currentUserId)
                     .map<_, UiState<List<DecryptedMessage>>> { items ->
+                        _rawCipherRecords.value = items.takeLast(30).reversed().map { msg ->
+                            RawCipherRecord(
+                                messageId = msg.id,
+                                chatId = msg.chatId,
+                                senderName = msg.senderName,
+                                messageType = msg.messageType,
+                                ciphertextPreview = msg.ciphertext.take(44) + if (msg.ciphertext.length > 44) "…" else "",
+                                ivPreview = msg.iv.take(20),
+                                hasEncryptedMedia = !msg.mediaCiphertext.isNullOrBlank(),
+                                createdAtMs = msg.createdAtMs,
+                            )
+                        }
                         val nowMs = System.currentTimeMillis()
                         val decrypted = items.mapNotNull { msg ->
                             if (disappearingSec > 0L && nowMs - msg.createdAtMs > disappearingSec * 1000L) {
@@ -186,7 +219,7 @@ class ElzinoViewModel(
                                     senderUid = msg.senderUid,
                                     senderName = msg.senderName,
                                     messageType = msg.messageType,
-                                    plaintext = "This message was recalled",
+                                    plaintext = "This message was deleted",
                                     decryptedMediaBytes = null,
                                     mediaWidth = 0,
                                     mediaHeight = 0,
@@ -236,7 +269,7 @@ class ElzinoViewModel(
                                     senderUid = msg.senderUid,
                                     senderName = msg.senderName,
                                     messageType = msg.messageType,
-                                    plaintext = decryptedText ?: "Encrypted payload",
+                                    plaintext = decryptedText ?: "Encrypted message",
                                     decryptedMediaBytes = decryptedMedia,
                                     mediaWidth = (msg.mediaWidth ?: 0L).toInt(),
                                     mediaHeight = (msg.mediaHeight ?: 0L).toInt(),
@@ -258,7 +291,15 @@ class ElzinoViewModel(
                         }
                         UiState.Success(decrypted)
                     }
-                    .catch { emit(UiState.Error(it.message ?: "Unable to read encrypted messages")) }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val root = firestoreError ?: error
+                        Log.w(TAG, "Messages stream error", root)
+                        emit(UiState.Error(root.message ?: "Unable to read messages"))
+                    }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
@@ -280,23 +321,11 @@ class ElzinoViewModel(
         _statusBanner.value = message
     }
 
-    // --- CONTACTS, CHATS & E2EE GROUPS ---
-
-    fun addLocalContact(displayName: String, handle: String, statusBio: String, avatarColor: Int) {
-        viewModelScope.launch {
-            repository.addLocalContact(displayName, handle, statusBio, avatarColor, cryptoManager)
-                .onSuccess { contact ->
-                    _statusBanner.value = "Added ${contact.displayName} with ECDH P-256 keys"
-                }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not add contact" }
-        }
+    suspend fun markOfflineBeforeSignOut() {
+        repository.setOnlinePresence(false)
     }
 
-    fun toggleContactOnline(peerUid: String) {
-        viewModelScope.launch {
-            repository.toggleContactOnline(peerUid)
-        }
-    }
+    // --- CHATS & GROUPS ---
 
     fun openDirectChat(peer: DirectoryProfile) {
         val me = ownProfile.value ?: return
@@ -313,7 +342,7 @@ class ElzinoViewModel(
             repository.createGroupChat(groupName, groupColor, me, members, identityKeys, cryptoManager)
                 .onSuccess { chat ->
                     _selectedChatId.value = chat.id
-                    _statusBanner.value = "Encrypted group \"${chat.groupName}\" created"
+                    _statusBanner.value = "Group \"${chat.groupName}\" created"
                 }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not create group" }
         }
@@ -329,7 +358,7 @@ class ElzinoViewModel(
     ) {
         val me = ownProfile.value ?: return
         val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey) ?: run {
-            _statusBanner.value = "Unable to derive E2EE session key."
+            _statusBanner.value = "Unable to establish secure session."
             return
         }
         viewModelScope.launch {
@@ -363,9 +392,9 @@ class ElzinoViewModel(
             mediaProcessor.prepareFromBitmap(bitmap, dataSaver)
                 .onSuccess { media ->
                     repository.sendEncryptedImage(chatItem.thread, me, media, caption, sessionKey, cryptoManager, replyTo)
-                        .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to send snapshot" }
+                        .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to send photo" }
                 }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not process snapshot" }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not process photo" }
             _isSendingMedia.value = false
         }
     }
@@ -388,7 +417,7 @@ class ElzinoViewModel(
     fun saveDecryptedFile(uri: Uri, bytes: ByteArray) {
         viewModelScope.launch {
             mediaProcessor.saveDecryptedBytesToUri(uri, bytes)
-                .onSuccess { _statusBanner.value = "Decrypted file saved" }
+                .onSuccess { _statusBanner.value = "File saved" }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to save file" }
         }
     }
@@ -440,7 +469,7 @@ class ElzinoViewModel(
 
     fun toggleVoiceNotePlayback(message: DecryptedMessage) {
         val bytes = message.decryptedMediaBytes ?: run {
-            _statusBanner.value = "Encrypted audio unavailable"
+            _statusBanner.value = "Audio unavailable"
             return
         }
         voiceNoteManager.togglePlayback(message.id, bytes).onFailure {
@@ -452,14 +481,14 @@ class ElzinoViewModel(
 
     fun toggleReaction(message: DecryptedMessage, emoji: String) {
         viewModelScope.launch {
-            repository.toggleReaction(currentUserId, message.id, emoji)
+            repository.toggleReaction(message.chatId, message.id, message.reactions, emoji)
         }
     }
 
     fun editMessage(chatItem: ChatListItem, messageId: String, newPlaintext: String) {
         val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey) ?: return
         viewModelScope.launch {
-            repository.editTextMessage(messageId, newPlaintext, sessionKey, cryptoManager)
+            repository.editTextMessage(chatItem.thread.id, messageId, newPlaintext, sessionKey, cryptoManager)
                 .onSuccess { _statusBanner.value = "Message edited" }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not edit message" }
         }
@@ -469,10 +498,10 @@ class ElzinoViewModel(
         val name = ownProfile.value?.displayName ?: return
         typingDebounceJob?.cancel()
         typingDebounceJob = viewModelScope.launch {
-            repository.setTypingStatus(chatId, currentUserId, name, active)
+            repository.setTypingStatus(chatId, name, active)
             if (active) {
                 delay(4500L)
-                repository.setTypingStatus(chatId, currentUserId, name, false)
+                repository.setTypingStatus(chatId, name, false)
             }
         }
     }
@@ -492,16 +521,16 @@ class ElzinoViewModel(
 
     fun togglePinChat(chatItem: ChatListItem) {
         viewModelScope.launch {
-            repository.togglePinChat(currentUserId, chatItem.thread.id).onSuccess { pinned ->
-                _statusBanner.value = if (pinned) "Chat pinned to top" else "Chat unpinned"
+            repository.togglePinChat(chatItem.thread.id, chatItem.isPinned).onSuccess { pinned ->
+                _statusBanner.value = if (pinned) "Chat pinned" else "Chat unpinned"
             }
         }
     }
 
     fun toggleMuteChat(chatItem: ChatListItem) {
         viewModelScope.launch {
-            repository.toggleMuteChat(currentUserId, chatItem.thread.id).onSuccess { muted ->
-                _statusBanner.value = if (muted) "Chat muted" else "Notifications unmuted"
+            repository.toggleMuteChat(chatItem.thread.id, chatItem.isMuted).onSuccess { muted ->
+                _statusBanner.value = if (muted) "Chat muted" else "Chat unmuted"
             }
         }
     }
@@ -538,11 +567,11 @@ class ElzinoViewModel(
             .filter { !it.deleted && it.senderUid != currentUserId && currentUserId !in it.readBy }
             .map { it.id }
         if (unreadIds.isEmpty()) return
-        viewModelScope.launch { repository.markMessagesRead(currentUserId, unreadIds) }
+        viewModelScope.launch { repository.markMessagesRead(chatId, unreadIds) }
     }
 
-    fun recallMessage(messageId: String) {
-        viewModelScope.launch { repository.recallMessage(messageId) }
+    fun recallMessage(chatId: String, messageId: String) {
+        viewModelScope.launch { repository.recallMessage(chatId, messageId) }
     }
 
     // --- 24-HOUR STATUS / STORIES ---
@@ -551,7 +580,7 @@ class ElzinoViewModel(
         val me = ownProfile.value ?: return
         viewModelScope.launch {
             repository.postTextStatus(me, text, bgColorIndex)
-                .onSuccess { _statusBanner.value = "Status posted (expires in 24h)" }
+                .onSuccess { _statusBanner.value = "Status shared" }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not post status" }
         }
     }
@@ -564,7 +593,8 @@ class ElzinoViewModel(
             mediaProcessor.prepareFromUri(uri, dataSaver)
                 .onSuccess { media ->
                     repository.postImageStatus(me, media, caption)
-                        .onSuccess { _statusBanner.value = "Photo status posted (24h)" }
+                        .onSuccess { _statusBanner.value = "Photo status shared" }
+                        .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not post photo status" }
                 }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not read photo" }
             _isSendingMedia.value = false
@@ -573,7 +603,7 @@ class ElzinoViewModel(
 
     fun markStatusViewed(status: StatusUpdate) {
         if (currentUserId in status.viewerUids) return
-        viewModelScope.launch { repository.markStatusViewed(status.id, currentUserId) }
+        viewModelScope.launch { repository.markStatusViewed(status.id) }
     }
 
     fun deleteStatus(statusId: String) {
@@ -588,7 +618,7 @@ class ElzinoViewModel(
     fun startCall(peerUid: String, peerName: String, callType: String) {
         val me = ownProfile.value ?: return
         viewModelScope.launch {
-            repository.startCall(me.userId, me.displayName, peerUid, peerName, callType)
+            repository.startCall(me.displayName, peerUid, peerName, callType)
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to start call" }
         }
     }
@@ -608,40 +638,13 @@ class ElzinoViewModel(
         }
     }
 
-    // --- SECRET MANI$OFT CONTROL PANEL ACTIONS ---
-
-    fun sendEncryptedMessageFromPeer(peer: DirectoryProfile, plaintext: String) {
-        val me = ownProfile.value ?: return
-        viewModelScope.launch {
-            val chat = repository.startOrGetDirectChat(me, peer).getOrNull() ?: return@launch
-            val peerKeys = cryptoManager.getOrCreateIdentityKeys(peer.userId)
-            val sessionKey = cryptoManager.deriveSessionKey(peerKeys.keyPair.private, me.publicKey, chat.id)
-                ?: return@launch
-            repository.sendEncryptedText(chat, peer, plaintext, sessionKey, cryptoManager)
-                .onSuccess { _statusBanner.value = "Encrypted message delivered from ${peer.displayName}" }
-        }
-    }
-
-    fun triggerIncomingCallFromPeer(peer: DirectoryProfile, callType: String) {
-        val me = ownProfile.value ?: return
-        viewModelScope.launch {
-            repository.startCall(peer.userId, peer.displayName, me.userId, me.displayName, callType)
-        }
-    }
+    // --- SECRET MANI$OFT CONTROL PANEL SETTINGS ---
 
     fun updateSecretPanelSettings(newPin: String, stealthMode: Boolean) {
         viewModelScope.launch {
-            repository.updateSecretPanelSettings(currentUserId, newPin, stealthMode)
-                .onSuccess { _statusBanner.value = "Mani\$oft Secret Panel updated" }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Invalid PIN" }
-        }
-    }
-
-    fun purgeAllVaultData(onPurged: () -> Unit) {
-        viewModelScope.launch {
-            voiceNoteManager.releaseAll()
-            repository.purgeAllVaultData()
-            onPurged()
+            repository.updateSecretPanelSettings(newPin, stealthMode)
+                .onSuccess { _statusBanner.value = "Secret Panel updated" }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Invalid passcode" }
         }
     }
 
@@ -655,7 +658,7 @@ class ElzinoViewModel(
         discoverable: Boolean,
     ) {
         viewModelScope.launch {
-            repository.updateProfile(currentUserId, displayName, handle, statusBio, avatarColor, discoverable)
+            repository.updateProfile(displayName, handle, statusBio, avatarColor, discoverable)
                 .onSuccess { _statusBanner.value = "Profile updated" }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to update profile" }
         }
@@ -663,7 +666,7 @@ class ElzinoViewModel(
 
     fun updateAccountSettings(dataSaverEnabled: Boolean, readReceiptsEnabled: Boolean) {
         viewModelScope.launch {
-            repository.updateAccountSettings(currentUserId, dataSaverEnabled, readReceiptsEnabled)
+            repository.updateAccountSettings(dataSaverEnabled, readReceiptsEnabled)
         }
     }
 
@@ -733,11 +736,12 @@ class ElzinoViewModel(
             else -> (abs(peerUid.hashCode()) % 8)
         }
 
+        val typingAt = thread.typingAtMs
         val typingLabel = if (
             !thread.typingUid.isNullOrBlank() &&
             thread.typingUid != currentUserId &&
-            thread.typingAtMs != null &&
-            (System.currentTimeMillis() - thread.typingAtMs) in -2000L..7000L
+            typingAt != null &&
+            (System.currentTimeMillis() - typingAt) in -2000L..7000L
         ) {
             if (isGroup) "${thread.typingName.orEmpty().ifBlank { "Someone" }} is typing…"
             else "typing…"
@@ -755,7 +759,7 @@ class ElzinoViewModel(
             isMuted = thread.id in mutedSet,
             peerOnline = if (isGroup || isVault) false else (livePeerProfile?.online ?: false),
             typingLabel = typingLabel,
-            disappearingSeconds = thread.disappearingSeconds ?: 0L,
+            disappearingSeconds = thread.disappearingSeconds,
             avatarColorIndex = avatarColor.coerceIn(0, 7),
         )
     }

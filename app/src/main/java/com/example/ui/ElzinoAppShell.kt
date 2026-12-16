@@ -1,5 +1,7 @@
 package com.example.ui
 
+import android.content.Context
+import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -53,58 +55,82 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.auth.attemptAutoSignIn
+import com.example.auth.authStateFlow
+import com.example.auth.signOutFromElzino
 import com.example.crypto.ElzinoCryptoManager
 import com.example.data.ChatListItem
-import com.example.data.ElzinoDatabase
+import com.example.data.DEFAULT_SECRET_PIN
 import com.example.data.ElzinoRepository
 import com.example.data.MediaProcessor
 import com.example.data.NetworkMonitor
 import com.example.data.UiState
 import com.example.data.VoiceNoteManager
 import com.example.viewmodel.ElzinoViewModel
-import kotlinx.coroutines.launch
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
 
 private enum class ElzinoTab { CHATS, UPDATES, CALLS, SETTINGS }
+
+fun shareElzinoInvite(context: Context, handle: String?) {
+    val handleLine = if (!handle.isNullOrBlank()) "\nFind me on Elzino as @$handle" else ""
+    val text = "Hey! Join me on Elzino — a cute, fast, private pink messenger from Mani\$oft!$handleLine"
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "Join me on Elzino")
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(Intent.createChooser(intent, "Invite friends to Elzino"))
+}
 
 @Composable
 fun ElzinoRoot() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val repository = remember(context) {
-        ElzinoRepository(ElzinoDatabase.getInstance(context).elzinoDao())
-    }
-    val cryptoManager = remember(context) { ElzinoCryptoManager(context) }
-
-    var loadedAccount by remember { mutableStateOf(false) }
-    val signedInAccount by repository.observeSignedInAccount().collectAsStateWithLifecycle(initialValue = null)
-    val savedAccounts by repository.observeSavedAccounts().collectAsStateWithLifecycle(initialValue = emptyList())
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val auth = remember { Firebase.auth }
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    var checkingAutoSignIn by remember { mutableStateOf(auth.currentUser == null) }
 
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(120L)
-        loadedAccount = true
+        if (auth.currentUser == null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                scope = scope,
+                onAuthSuccess = { checkingAutoSignIn = false },
+                onUnauthenticated = { checkingAutoSignIn = false },
+            )
+        } else {
+            checkingAutoSignIn = false
+        }
     }
 
-    val account = signedInAccount
+    val user = currentUser
     when {
-        account != null -> {
-            key(account.userId) {
+        user != null -> {
+            key(user.uid) {
                 AuthenticatedElzinoShell(
-                    currentUserId = account.userId,
-                    onSignOut = {
-                        scope.launch {
-                            repository.signOutAccount(account.userId)
-                        }
+                    currentUserId = user.uid,
+                    onSignOut = { preCleanup ->
+                        signOutFromElzino(
+                            credentialManager = credentialManager,
+                            scope = scope,
+                            beforeSignOut = preCleanup,
+                        )
                     },
                 )
             }
         }
-        !loadedAccount -> {
+        checkingAutoSignIn -> {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -116,16 +142,7 @@ fun ElzinoRoot() {
         }
         else -> {
             AuthScreen(
-                savedAccounts = savedAccounts,
-                onSignUpWithGmail = { name, gmail, password ->
-                    repository.signUpWithGoogleEmail(name, gmail, password, cryptoManager)
-                },
-                onSignInWithGmail = { gmail, password ->
-                    repository.signInWithGoogleEmail(gmail, password, cryptoManager)
-                },
-                onContinueWithGoogle = { gmail, name ->
-                    repository.continueWithGoogleQuick(gmail, name, cryptoManager)
-                },
+                onAuthSuccess = { /* AuthStateListener automatically transitions to AuthenticatedElzinoShell */ },
             )
         }
     }
@@ -134,8 +151,9 @@ fun ElzinoRoot() {
 @Composable
 private fun AuthenticatedElzinoShell(
     currentUserId: String,
-    onSignOut: () -> Unit,
+    onSignOut: (suspend () -> Unit) -> Unit,
 ) {
+    val context = LocalContext.current
     val viewModel: ElzinoViewModel = viewModel(
         key = currentUserId,
         factory = viewModelFactory {
@@ -143,9 +161,10 @@ private fun AuthenticatedElzinoShell(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val dao = ElzinoDatabase.getInstance(app).elzinoDao()
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
                 ElzinoViewModel(
-                    repository = ElzinoRepository(dao),
+                    repository = ElzinoRepository(db),
                     cryptoManager = ElzinoCryptoManager(app),
                     mediaProcessor = MediaProcessor(app),
                     voiceNoteManager = VoiceNoteManager(app),
@@ -194,9 +213,6 @@ private fun AuthenticatedElzinoShell(
 
     val allChatsList = (chatsState as? UiState.Success)?.data.orEmpty()
     val stealthMode = userAccount?.stealthMode ?: false
-    val contactsOnly = (directoryState as? UiState.Success)?.data
-        ?.filter { it.userId != currentUserId }
-        .orEmpty()
 
     @Composable
     fun RenderChatRoom(openChat: ChatListItem, showBack: Boolean, modifier: Modifier) {
@@ -226,7 +242,7 @@ private fun AuthenticatedElzinoShell(
             onEditMessage = { msgId, newText -> viewModel.editMessage(openChat, msgId, newText) },
             onForwardMessage = viewModel::forwardMessage,
             onStarMessage = { msg -> viewModel.starMessage(openChat, msg) },
-            onRecallMessage = { msgId -> viewModel.recallMessage(msgId) },
+            onRecallMessage = { msgId -> viewModel.recallMessage(openChat.thread.id, msgId) },
             onTypingChanged = { active -> viewModel.notifyTyping(openChat.thread.id, active) },
             onSetDisappearingTimer = { sec -> viewModel.setDisappearingTimer(openChat.thread.id, sec) },
             onTogglePin = { viewModel.togglePinChat(openChat) },
@@ -326,9 +342,10 @@ private fun AuthenticatedElzinoShell(
                                     userAccount = userAccount,
                                     starredCount = starredMessages.size,
                                     onOpenStarred = { showStarredDialog = true },
+                                    onInviteFriends = { shareElzinoInvite(context, ownProfile?.handle) },
                                     onSaveProfile = viewModel::updateProfile,
                                     onUpdateAccountSettings = viewModel::updateAccountSettings,
-                                    onSignOutClick = onSignOut,
+                                    onSignOutClick = { onSignOut { viewModel.markOfflineBeforeSignOut() } },
                                 )
                             }
                         } else {
@@ -532,9 +549,10 @@ private fun AuthenticatedElzinoShell(
                                     userAccount = userAccount,
                                     starredCount = starredMessages.size,
                                     onOpenStarred = { showStarredDialog = true },
+                                    onInviteFriends = { shareElzinoInvite(context, ownProfile?.handle) },
                                     onSaveProfile = viewModel::updateProfile,
                                     onUpdateAccountSettings = viewModel::updateAccountSettings,
-                                    onSignOutClick = onSignOut,
+                                    onSignOutClick = { onSignOut { viewModel.markOfflineBeforeSignOut() } },
                                 )
                             }
                         }
@@ -556,9 +574,7 @@ private fun AuthenticatedElzinoShell(
                 viewModel.createGroupChat(name, color, members)
                 currentTab = ElzinoTab.CHATS
             },
-            onAddLocalContact = { name, handle ->
-                viewModel.addLocalContact(name, handle, "Hey there! I am using Elzino.", (contactsOnly.size + 1) % 8)
-            },
+            onInviteFriends = { shareElzinoInvite(context, ownProfile?.handle) },
             onDismiss = { showNewChatSheet = false },
         )
     }
@@ -578,7 +594,7 @@ private fun AuthenticatedElzinoShell(
     if (showSecretPinGate) {
         val rawPin = userAccount?.secretPin.orEmpty()
         SecretPinGateDialog(
-            expectedPin = if (rawPin.isBlank() || rawPin == "2025") com.example.data.DEFAULT_SECRET_PIN else rawPin,
+            expectedPin = if (rawPin.isBlank() || rawPin == "2025") DEFAULT_SECRET_PIN else rawPin,
             onUnlocked = {
                 showSecretPinGate = false
                 showSecretPanel = true
@@ -592,14 +608,8 @@ private fun AuthenticatedElzinoShell(
             userAccount = userAccount,
             keyFingerprint = viewModel.identityKeys.fingerprint,
             vaultStats = vaultStats,
-            contacts = contactsOnly,
             rawCipherRecords = rawCipherRecords,
-            onAddContact = viewModel::addLocalContact,
-            onToggleContactOnline = viewModel::toggleContactOnline,
-            onSendTestMessageFromPeer = viewModel::sendEncryptedMessageFromPeer,
-            onTriggerIncomingCall = viewModel::triggerIncomingCallFromPeer,
             onSaveSecretSettings = viewModel::updateSecretPanelSettings,
-            onPurgeVault = { viewModel.purgeAllVaultData {} },
             onDismiss = { showSecretPanel = false },
         )
     }

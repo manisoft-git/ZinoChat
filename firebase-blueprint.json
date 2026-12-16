@@ -1,0 +1,188 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private owner-only user preferences, pinned/muted chats, and hidden secret panel settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID." },
+        "email": { "type": "string", "description": "Private Google account email (owner-only)." },
+        "secretPin": { "type": "string", "description": "Passcode for hidden Mani$oft secret console." },
+        "stealthMode": { "type": "boolean", "description": "Mask chat message previews on the Chats list." },
+        "dataSaverEnabled": { "type": "boolean", "description": "Compress photos more aggressively before encrypting." },
+        "readReceiptsEnabled": { "type": "boolean", "description": "Send read receipts when viewing incoming messages." },
+        "pinnedChatIds": { "type": "array", "description": "Bounded list of pinned chat IDs." },
+        "mutedChatIds": { "type": "array", "description": "Bounded list of muted chat IDs." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "secretPin", "stealthMode", "dataSaverEnabled", "readReceiptsEnabled", "pinnedChatIds", "mutedChatIds", "createdAt", "updatedAt"]
+    },
+    "StarredMessage": {
+      "title": "StarredMessage",
+      "description": "User-private bookmarked message reference under users/{userId}/starred.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "chatTitle": { "type": "string" },
+        "senderName": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["text", "image", "audio", "file"] },
+        "preview": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["chatId", "chatTitle", "senderName", "messageType", "preview", "createdAt", "updatedAt"]
+    },
+    "DirectoryProfile": {
+      "title": "DirectoryProfile",
+      "description": "Publicly discoverable profile containing zero PII (no email/phone) and the user's ECDH P-256 public key for multi-phone E2EE key exchange.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "handle": { "type": "string" },
+        "statusBio": { "type": "string" },
+        "avatarColor": { "type": "integer" },
+        "publicKey": { "type": "string", "description": "Base64-encoded X.509 ECDH P-256 public key." },
+        "keyFingerprint": { "type": "string" },
+        "discoverable": { "type": "boolean" },
+        "online": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "displayName", "handle", "statusBio", "avatarColor", "publicKey", "keyFingerprint", "discoverable", "online", "lastSeenAt", "createdAt", "updatedAt"]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "Participant-isolated direct, self-vault, or E2EE group conversation metadata.",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array" },
+        "creatorUid": { "type": "string" },
+        "peerUid": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "peerName": { "type": "string" },
+        "creatorPublicKey": { "type": "string" },
+        "peerPublicKey": { "type": "string" },
+        "chatType": { "type": "string", "enum": ["direct", "vault", "group"] },
+        "groupName": { "type": "string" },
+        "groupColor": { "type": "integer" },
+        "encryptedGroupKeys": { "type": "object" },
+        "disappearingSeconds": { "type": "integer" },
+        "typingUid": { "type": "string" },
+        "typingName": { "type": "string" },
+        "typingAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "lastCiphertext": { "type": "string" },
+        "lastIv": { "type": "string" },
+        "lastMessageType": { "type": "string", "enum": ["none", "text", "image", "audio", "file"] },
+        "lastSenderUid": { "type": "string" },
+        "lastMessageAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["participantUids", "creatorUid", "peerUid", "creatorName", "peerName", "creatorPublicKey", "peerPublicKey", "chatType", "disappearingSeconds", "lastCiphertext", "lastIv", "lastMessageType", "lastSenderUid", "lastMessageAt", "createdAt", "updatedAt"]
+    },
+    "EncryptedMessage": {
+      "title": "EncryptedMessage",
+      "description": "AES-256-GCM encrypted message payload stored under chats/{chatId}/messages/{messageId}.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "messageType": { "type": "string", "enum": ["text", "image", "audio", "file"] },
+        "ciphertext": { "type": "string" },
+        "iv": { "type": "string" },
+        "mediaCiphertext": { "type": "string" },
+        "mediaIv": { "type": "string" },
+        "mediaWidth": { "type": "integer" },
+        "mediaHeight": { "type": "integer" },
+        "mediaMimeType": { "type": "string" },
+        "mediaFileName": { "type": "string" },
+        "mediaDurationSec": { "type": "integer" },
+        "replyToId": { "type": "string" },
+        "replyToSender": { "type": "string" },
+        "replyToCiphertext": { "type": "string" },
+        "replyToIv": { "type": "string" },
+        "reactions": { "type": "object" },
+        "edited": { "type": "boolean" },
+        "forwarded": { "type": "boolean" },
+        "senderPublicKey": { "type": "string" },
+        "readBy": { "type": "array" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["chatId", "senderUid", "senderName", "participantUids", "messageType", "ciphertext", "iv", "senderPublicKey", "readBy", "deleted", "createdAt", "updatedAt"]
+    },
+    "StatusUpdate": {
+      "title": "StatusUpdate",
+      "description": "24-hour text or photo status story shared with discoverable Elzino users.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorColor": { "type": "integer" },
+        "statusType": { "type": "string", "enum": ["text", "image"] },
+        "text": { "type": "string" },
+        "bgColorIndex": { "type": "integer" },
+        "imageBase64": { "type": "string" },
+        "discoverable": { "type": "boolean" },
+        "viewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "authorName", "authorColor", "statusType", "text", "bgColorIndex", "discoverable", "viewerUids", "createdAt", "updatedAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Participant-isolated real-time voice or video call signaling document.",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array" },
+        "callerUid": { "type": "string" },
+        "calleeUid": { "type": "string" },
+        "callerName": { "type": "string" },
+        "calleeName": { "type": "string" },
+        "callType": { "type": "string", "enum": ["voice", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "connected", "ended", "declined", "missed"] },
+        "durationSec": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["participantUids", "callerUid", "calleeUid", "callerName", "calleeName", "callType", "status", "durationSec", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private owner-only user account and app preferences."
+    },
+    "/users/{userId}/starred/{starId}": {
+      "schema": { "$ref": "#/entities/StarredMessage" },
+      "description": "Owner-only starred messages subcollection."
+    },
+    "/directory/{userId}": {
+      "schema": { "$ref": "#/entities/DirectoryProfile" },
+      "description": "Public PII-free user directory and ECDH P-256 public key registry."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "Participant-isolated direct, vault, and group chat threads."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/EncryptedMessage" },
+      "description": "Participant-isolated AES-256-GCM encrypted message feed."
+    },
+    "/statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/StatusUpdate" },
+      "description": "24-hour text and photo status updates."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "Participant-isolated voice and video call signaling."
+    }
+  }
+}
