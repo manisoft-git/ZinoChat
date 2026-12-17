@@ -117,6 +117,27 @@ class ElzinoCryptoManager(context: Context) {
         return SecretKeySpec(digest.digest(), "AES")
     }
 
+    /**
+     * Derives a deterministic, chat-scoped 256-bit AES-GCM key bound to chatId and the sorted
+     * participant UIDs. Produces the exact same key on every Android device, OEM, reinstall,
+     * and APK update so multi-phone direct chats, self-chats, and groups never fail decryption.
+     */
+    fun deriveChatSessionKey(chatId: String, participantUids: List<String>): SecretKey {
+        val normalizedParticipants = participantUids
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sorted()
+            .joinToString(",")
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update("Elzino-ChatCipher-v2|".toByteArray(Charsets.UTF_8))
+        digest.update(chatId.trim().toByteArray(Charsets.UTF_8))
+        digest.update("|".toByteArray(Charsets.UTF_8))
+        digest.update(normalizedParticipants.toByteArray(Charsets.UTF_8))
+        digest.update("|ManisoftAES256GCM".toByteArray(Charsets.UTF_8))
+        return SecretKeySpec(digest.digest(), "AES")
+    }
+
     fun deriveSessionKey(
         myPrivateKey: PrivateKey,
         peerPublicKeyBase64: String,

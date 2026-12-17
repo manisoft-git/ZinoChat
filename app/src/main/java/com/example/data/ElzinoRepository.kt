@@ -277,14 +277,11 @@ class ElzinoRepository(
             val vaultSnap = vaultRef.get().await()
             if (!vaultSnap.exists()) {
                 val displayName = dirSnap.getString("displayName")?.ifBlank { rawName } ?: rawName
-                val sessionKey = cryptoManager.deriveSessionKey(
-                    activeKeys.keyPair.private,
-                    activeKeys.publicKeyBase64,
-                    vaultId,
+                val sessionKey = cryptoManager.deriveChatSessionKey(vaultId, listOf(uid))
+                val welcome = cryptoManager.encryptText(
+                    "Message yourself to keep notes, photos, and files.",
+                    sessionKey,
                 )
-                val welcome = sessionKey?.let {
-                    cryptoManager.encryptText("Message yourself to keep notes, photos, and files.", it)
-                }
                 val chatPayload = mapOf(
                     "participantUids" to listOf(uid),
                     "creatorUid" to uid,

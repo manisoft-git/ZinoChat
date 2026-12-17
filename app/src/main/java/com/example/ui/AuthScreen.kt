@@ -48,8 +48,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.material3.FilledTonalButton
 import androidx.credentials.CredentialManager
 import com.example.R
+import com.example.auth.getAppSigningSha1
+import com.example.auth.isSha1ConfigError
 import com.example.auth.launchInteractiveGoogleSignIn
 import com.example.ui.theme.LocalElzinoColors
 
@@ -182,6 +188,12 @@ fun AuthScreen(
                 Spacer(Modifier.height(36.dp))
 
                 AnimatedVisibility(visible = errorMessage != null) {
+                    val showShaHelper = isSha1ConfigError(errorMessage)
+                    val appSha1 = remember(context, showShaHelper) {
+                        if (showShaHelper) getAppSigningSha1(context) else null
+                    }
+                    var copiedSha by remember(errorMessage) { mutableStateOf(false) }
+
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -189,13 +201,36 @@ fun AuthScreen(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
                     ) {
-                        Text(
-                            text = errorMessage.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        Column(
                             modifier = Modifier.padding(14.dp),
-                            textAlign = TextAlign.Center,
-                        )
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = errorMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (appSha1 != null) {
+                                Text(
+                                    text = appSha1,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    textAlign = TextAlign.Center,
+                                )
+                                FilledTonalButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Elzino APK SHA-1", appSha1))
+                                        copiedSha = true
+                                    },
+                                    modifier = Modifier.testTag("copy_sha1_button"),
+                                ) {
+                                    Text(if (copiedSha) "Copied SHA-1!" else "Copy APK SHA-1")
+                                }
+                            }
+                        }
                     }
                 }
 

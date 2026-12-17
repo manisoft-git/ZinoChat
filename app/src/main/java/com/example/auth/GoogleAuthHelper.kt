@@ -3,7 +3,10 @@ package com.example.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import java.security.MessageDigest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -172,15 +175,40 @@ fun launchInteractiveGoogleSignIn(
     }
 }
 
-private fun formatGoogleSignInError(raw: String?): String {
-    val msg = raw.orEmpty().trim()
-    val looksLikeShaOrConfig = msg.contains("28444") ||
+fun isSha1ConfigError(raw: String?): Boolean {
+    val msg = raw.orEmpty()
+    return msg.contains("SHA-1", ignoreCase = true) ||
+        msg.contains("28444") ||
         msg.contains("Developer console", ignoreCase = true) ||
         msg.contains("reauth failed", ignoreCase = true) ||
         msg.contains("16:") ||
         msg.contains("10:")
+}
+
+fun getAppSigningSha1(context: Context): String? {
+    return try {
+        val pm = context.packageManager
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo ?: return null
+            if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+            else signingInfo.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures
+        } ?: return null
+        val cert = signatures.firstOrNull()?.toByteArray() ?: return null
+        val digest = MessageDigest.getInstance("SHA-1").digest(cert)
+        digest.joinToString(":") { "%02X".format(it) }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun formatGoogleSignInError(raw: String?): String {
+    val msg = raw.orEmpty().trim()
     return when {
-        looksLikeShaOrConfig -> "Google Sign-In couldn't verify this APK's signing fingerprint (SHA-1). Make sure the APK was signed with your registered keystore. ($msg)"
+        isSha1ConfigError(msg) -> "Google Sign-In couldn't verify this APK's signing fingerprint (SHA-1). Tap Copy SHA-1 below to register it in Firebase."
         msg.contains("network", ignoreCase = true) -> "Network error while signing in. Please check your connection and try again."
         msg.isNotBlank() -> msg
         else -> "Sign in failed. Please try again."

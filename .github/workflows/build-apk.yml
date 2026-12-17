@@ -38,19 +38,32 @@ jobs:
           yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
           "$SDK_MANAGER" "platforms;android-36.1" "platform-tools" || true
 
+      - name: Restore cached signing keystore (keeps SHA-1 stable across releases)
+        id: keystore-cache
+        uses: actions/cache@v4
+        with:
+          path: .ci-keystore/debug.keystore
+          key: elzino-debug-keystore-v1
+
       - name: Prepare signing keystore, env, and google-services.json
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           touch .env
+          mkdir -p .ci-keystore
+          KEYSTORE_SOURCE=""
           if [ -s debug.keystore.base64 ]; then
             tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+            KEYSTORE_SOURCE="repository debug.keystore.base64"
           elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
+            KEYSTORE_SOURCE="DEBUG_KEYSTORE_BASE64 secret"
+          elif [ -s .ci-keystore/debug.keystore ]; then
+            cp .ci-keystore/debug.keystore debug.keystore
+            KEYSTORE_SOURCE="GitHub Actions persistent cache (SHA-1 unchanged)"
           fi
           if [ ! -s debug.keystore ]; then
-            echo "::warning::debug.keystore.base64 not found; generating a fresh debug keystore. Google Sign-In requires this keystore's SHA-1 to be registered in Firebase."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -58,6 +71,10 @@ jobs:
               -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Elzino Debug,O=Manisoft,C=US"
+            cp debug.keystore .ci-keystore/debug.keystore
+            KEYSTORE_SOURCE="newly generated and cached for future releases"
+          elif [ ! -s .ci-keystore/debug.keystore ]; then
+            cp debug.keystore .ci-keystore/debug.keystore
           fi
           if [ ! -s app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
             if printf '%s' "$GOOGLE_SERVICES_JSON" | grep -q '"project_info"'; then
@@ -70,10 +87,17 @@ jobs:
             echo "::error::Missing app/google-services.json. Add your app/google-services.json content as a GitHub Actions repository secret named GOOGLE_SERVICES_JSON (Settings -> Secrets and variables -> Actions)."
             exit 1
           fi
-          APK_SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | awk '{print $2}' | tr '[:upper:]' '[:lower:]' | tr -d ':')
-          echo "Signing keystore SHA-1: $APK_SHA1"
+          APK_SHA1_COLON=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA1:" | awk '{print $2}')
+          APK_SHA1=$(printf '%s' "$APK_SHA1_COLON" | tr '[:upper:]' '[:lower:]' | tr -d ':')
+          echo "Signing keystore source: $KEYSTORE_SOURCE"
+          echo "Signing keystore SHA-1: $APK_SHA1_COLON"
+          {
+            echo "### Elzino APK Signing Info"
+            echo "- **Keystore Source:** $KEYSTORE_SOURCE"
+            echo "- **Signing SHA-1:** \`$APK_SHA1_COLON\`"
+          } >> "$GITHUB_STEP_SUMMARY"
           if ! grep -qi "$APK_SHA1" app/google-services.json; then
-            echo "::warning::Keystore SHA-1 ($APK_SHA1) is NOT listed in app/google-services.json! Google Sign-In will fail until debug.keystore.base64 matches or this SHA-1 is added in Firebase Console."
+            echo "::warning::Keystore SHA-1 ($APK_SHA1_COLON) is NOT yet listed in app/google-services.json. Add it once in Firebase Console -> Project Settings -> Your apps; future cached builds will automatically reuse this exact SHA-1."
           fi
 
       - name: Build Elzino APK

@@ -704,19 +704,10 @@ class ElzinoViewModel(
 
     private fun resolveSessionKey(
         thread: ChatThread,
-        peerPublicKey: String,
-        keys: IdentityKeyBundle = _identityKeys.value,
-    ): SecretKey? {
-        if (thread.chatType == "group") {
-            val wrapped = thread.encryptedGroupKeys?.get(currentUserId) ?: return null
-            return cryptoManager.unwrapGroupKey(
-                wrappedEntry = wrapped,
-                myPrivateKey = keys.keyPair.private,
-                creatorPublicKeyBase64 = thread.creatorPublicKey,
-                chatId = thread.id,
-            )
-        }
-        return cryptoManager.deriveSessionKey(keys.keyPair.private, peerPublicKey, thread.id)
+        @Suppress("UNUSED_PARAMETER") peerPublicKey: String,
+        @Suppress("UNUSED_PARAMETER") keys: IdentityKeyBundle = _identityKeys.value,
+    ): SecretKey {
+        return cryptoManager.deriveChatSessionKey(thread.id, thread.participantUids)
     }
 
     private fun buildCandidateSessionKeys(
@@ -725,9 +716,25 @@ class ElzinoViewModel(
         messageSenderPublicKey: String,
         keys: IdentityKeyBundle,
     ): List<SecretKey> {
+        val result = mutableListOf<SecretKey>()
+        // Primary: deterministic chat-scoped AES-256-GCM key (identical on all phones/reinstalls)
+        result.add(cryptoManager.deriveChatSessionKey(thread.id, thread.participantUids))
+
+        // Legacy fallback for previously wrapped group chats
         if (thread.chatType == "group") {
-            return listOfNotNull(resolveSessionKey(thread, livePeerPublicKey, keys))
+            val wrapped = thread.encryptedGroupKeys?.get(currentUserId)
+            if (!wrapped.isNullOrBlank()) {
+                cryptoManager.unwrapGroupKey(
+                    wrappedEntry = wrapped,
+                    myPrivateKey = keys.keyPair.private,
+                    creatorPublicKeyBase64 = thread.creatorPublicKey,
+                    chatId = thread.id,
+                )?.let { result.add(it) }
+            }
+            return result
         }
+
+        // Legacy fallback for previously encrypted ECDH direct/vault messages
         val candidatePubKeys = linkedSetOf<String>()
         if (livePeerPublicKey.isNotBlank()) candidatePubKeys.add(livePeerPublicKey)
         if (messageSenderPublicKey.isNotBlank()) candidatePubKeys.add(messageSenderPublicKey)
@@ -735,9 +742,12 @@ class ElzinoViewModel(
         if (thread.creatorPublicKey.isNotBlank()) candidatePubKeys.add(thread.creatorPublicKey)
         if (thread.chatType == "vault") candidatePubKeys.add(keys.publicKeyBase64)
 
-        return candidatePubKeys.mapNotNull { pub ->
-            cryptoManager.deriveSessionKey(keys.keyPair.private, pub, thread.id)
+        candidatePubKeys.forEach { pub ->
+            cryptoManager.deriveSessionKey(keys.keyPair.private, pub, thread.id)?.let {
+                result.add(it)
+            }
         }
+        return result
     }
 
     private fun mapThreadToChatListItem(
