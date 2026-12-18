@@ -119,7 +119,7 @@
     },
     "StatusUpdate": {
       "title": "StatusUpdate",
-      "description": "24-hour text or photo status story shared with discoverable Elzino users.",
+      "description": "24-hour text or photo status story shared with discoverable Elzi users.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },

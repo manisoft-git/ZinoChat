@@ -63,7 +63,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.ui.theme.AvatarPalette
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.LocalElzinoColors
+import com.example.ui.theme.LocalElziColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -83,7 +83,7 @@ fun MonogramAvatar(
     showOnlineDot: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
     val initials = remember(name) {
         name.trim()
             .split(Regex("\\s+"))
@@ -93,7 +93,7 @@ fun MonogramAvatar(
             .ifEmpty { "EZ" }
     }
     val bgColor = if (isVault) {
-        elzinoColors.goldContainer
+        elziColors.goldContainer
     } else {
         AvatarPalette[colorIndex.coerceIn(0, AvatarPalette.lastIndex)]
     }
@@ -105,7 +105,7 @@ fun MonogramAvatar(
                 .clip(CircleShape)
                 .background(bgColor)
                 .then(
-                    if (isVault) Modifier.border(1.5.dp, elzinoColors.goldBadge, CircleShape)
+                    if (isVault) Modifier.border(1.5.dp, elziColors.goldBadge, CircleShape)
                     else Modifier
                 ),
             contentAlignment = Alignment.Center,
@@ -118,7 +118,7 @@ fun MonogramAvatar(
                             fontSize = (size.value * 0.36f).sp,
                             fontWeight = FontWeight.Bold,
                         ),
-                        color = elzinoColors.goldBadge,
+                        color = elziColors.goldBadge,
                     )
                 }
                 isGroup -> {
@@ -158,7 +158,7 @@ fun MonogramAvatar(
 
 @Composable
 fun ManisoftBadge(modifier: Modifier = Modifier) {
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
     val openSecretPanel = LocalSecretPanelTrigger.current
     var tapCount by remember { mutableIntStateOf(0) }
     var lastTapMs by remember { mutableLongStateOf(0L) }
@@ -176,8 +176,8 @@ fun ManisoftBadge(modifier: Modifier = Modifier) {
                 }
             },
         shape = RoundedCornerShape(50),
-        color = elzinoColors.goldContainer,
-        border = BorderStroke(1.dp, elzinoColors.goldBadge.copy(alpha = 0.45f)),
+        color = elziColors.goldContainer,
+        border = BorderStroke(1.dp, elziColors.goldBadge.copy(alpha = 0.45f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -186,14 +186,14 @@ fun ManisoftBadge(modifier: Modifier = Modifier) {
             Icon(
                 imageVector = Icons.Filled.VerifiedUser,
                 contentDescription = null,
-                tint = elzinoColors.goldBadge,
+                tint = elziColors.goldBadge,
                 modifier = Modifier.size(12.dp),
             )
             Spacer(Modifier.width(5.dp))
             Text(
                 text = "Mani\$oft",
                 style = MaterialTheme.typography.labelSmall,
-                color = elzinoColors.goldBadge,
+                color = elziColors.goldBadge,
                 fontWeight = FontWeight.Bold,
             )
         }
@@ -202,10 +202,10 @@ fun ManisoftBadge(modifier: Modifier = Modifier) {
 
 @Composable
 fun OfflineStatusBanner(modifier: Modifier = Modifier) {
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = elzinoColors.offlineAmber.copy(alpha = 0.16f),
+        color = elziColors.offlineAmber.copy(alpha = 0.16f),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -215,14 +215,14 @@ fun OfflineStatusBanner(modifier: Modifier = Modifier) {
             Icon(
                 imageVector = Icons.Filled.CloudOff,
                 contentDescription = null,
-                tint = elzinoColors.offlineAmber,
+                tint = elziColors.offlineAmber,
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(8.dp))
             Text(
                 text = stringResource(R.string.offline_banner_text),
                 style = MaterialTheme.typography.labelSmall,
-                color = elzinoColors.offlineAmber,
+                color = elziColors.offlineAmber,
             )
         }
     }
@@ -235,7 +235,7 @@ fun SafetyNumberSheet(
     safetyNumberGroups: List<String>,
     onDismiss: () -> Unit,
 ) {
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,

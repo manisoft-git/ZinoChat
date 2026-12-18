@@ -40,13 +40,13 @@ data class CloudKeyBackup(
 )
 
 /**
- * Elzino End-to-End Encryption Engine (Powered by Mani$oft).
+ * Elzi End-to-End Encryption Engine (Powered by Mani$oft).
  *
  * Implements ECDH P-256 (secp256r1) key agreement + SHA-256 domain-separated key derivation +
  * AES-256-GCM authenticated encryption for both text messages and media payloads.
  * Private identity keys are wrapped with an Android Keystore AES-256-GCM master key at rest.
  */
-class ElzinoCryptoManager(context: Context) {
+class ElziCryptoManager(context: Context) {
 
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -378,7 +378,7 @@ class ElzinoCryptoManager(context: Context) {
     private fun keyPrivFallback(uid: String) = "priv_raw_$uid"
 
     private companion object {
-        const val TAG = "ElzinoCrypto"
+        const val TAG = "ElziCrypto"
         const val PREFS_NAME = "elzino_e2ee_keystore_vault"
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val KEYSTORE_ALIAS = "elzino_manisoft_master_aes_key"

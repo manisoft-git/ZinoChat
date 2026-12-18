@@ -57,7 +57,7 @@ import com.example.R
 import com.example.auth.getAppSigningSha1
 import com.example.auth.isSha1ConfigError
 import com.example.auth.launchInteractiveGoogleSignIn
-import com.example.ui.theme.LocalElzinoColors
+import com.example.ui.theme.LocalElziColors
 
 @Composable
 fun AuthScreen(
@@ -66,7 +66,7 @@ fun AuthScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -77,7 +77,7 @@ fun AuthScreen(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (elzinoColors.isDark) 0.42f else 0.7f),
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (elziColors.isDark) 0.42f else 0.7f),
                         MaterialTheme.colorScheme.background,
                         MaterialTheme.colorScheme.background,
                     )
@@ -144,7 +144,7 @@ fun AuthScreen(
                             .border(
                                 width = 3.dp,
                                 brush = Brush.linearGradient(
-                                    listOf(elzinoColors.pinkGradientStart, elzinoColors.goldBadge, elzinoColors.pinkGradientEnd)
+                                    listOf(elziColors.pinkGradientStart, elziColors.goldBadge, elziColors.pinkGradientEnd)
                                 ),
                                 shape = CircleShape,
                             )
@@ -168,7 +168,7 @@ fun AuthScreen(
                     style = MaterialTheme.typography.displaySmall.merge(
                         TextStyle(
                             brush = Brush.horizontalGradient(
-                                listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd)
+                                listOf(elziColors.pinkGradientStart, elziColors.pinkGradientEnd)
                             ),
                             fontWeight = FontWeight.ExtraBold,
                         )
@@ -222,7 +222,7 @@ fun AuthScreen(
                                 FilledTonalButton(
                                     onClick = {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("Elzino APK SHA-1", appSha1))
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Elzi APK SHA-1", appSha1))
                                         copiedSha = true
                                     },
                                     modifier = Modifier.testTag("copy_sha1_button"),
@@ -271,7 +271,7 @@ fun AuthScreen(
                             .fillMaxSize()
                             .background(
                                 Brush.horizontalGradient(
-                                    listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd)
+                                    listOf(elziColors.pinkGradientStart, elziColors.pinkGradientEnd)
                                 )
                             ),
                         contentAlignment = Alignment.Center,

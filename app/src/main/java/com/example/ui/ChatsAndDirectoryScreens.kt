@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Photo
@@ -37,7 +38,6 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,16 +57,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.ChatDraftStore
 import com.example.data.ChatListItem
+import com.example.data.ChatLockStore
 import com.example.data.UiState
-import com.example.ui.theme.LocalElzinoColors
+import com.example.ui.theme.LocalElziColors
 
 @Composable
 fun ChatsListPane(
@@ -83,9 +90,25 @@ fun ChatsListPane(
     onToggleMute: (ChatListItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val elzinoColors = LocalElzinoColors.current
+    val context = LocalContext.current
+    val elziColors = LocalElziColors.current
+    val drafts by ChatDraftStore.drafts.collectAsStateWithLifecycle()
+    val lockedChatIds by ChatLockStore.lockedChatIds.collectAsStateWithLifecycle()
+    val hasLockPin by ChatLockStore.hasPin.collectAsStateWithLifecycle()
+
     var filterMode by remember { mutableStateOf("all") }
     var optionsTarget by remember { mutableStateOf<ChatListItem?>(null) }
+    var pendingUnlockToOpen by remember { mutableStateOf<ChatListItem?>(null) }
+    var pendingUnlockToRemoveLock by remember { mutableStateOf<ChatListItem?>(null) }
+    var pendingSetPinToLock by remember { mutableStateOf<ChatListItem?>(null) }
+
+    fun handleChatTap(item: ChatListItem) {
+        if (item.thread.id in lockedChatIds && hasLockPin) {
+            pendingUnlockToOpen = item
+        } else {
+            onSelectChat(item.thread.id)
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -102,7 +125,7 @@ fun ChatsListPane(
                     style = MaterialTheme.typography.headlineMedium.merge(
                         TextStyle(
                             brush = Brush.horizontalGradient(
-                                listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd)
+                                listOf(elziColors.pinkGradientStart, elziColors.pinkGradientEnd)
                             ),
                             fontWeight = FontWeight.ExtraBold,
                         )
@@ -115,7 +138,7 @@ fun ChatsListPane(
                     Icon(
                         imageVector = Icons.Filled.Star,
                         contentDescription = "Starred messages ($starredCount)",
-                        tint = elzinoColors.goldBadge,
+                        tint = elziColors.goldBadge,
                     )
                 }
             }
@@ -152,6 +175,17 @@ fun ChatsListPane(
             )
 
             // Filter Pills
+            val filterOptions = remember(lockedChatIds.isNotEmpty()) {
+                buildList {
+                    add("all" to "All")
+                    add("direct" to "Chats")
+                    add("groups" to "Groups")
+                    add("vault" to "You")
+                    if (lockedChatIds.isNotEmpty()) {
+                        add("locked" to "Locked (${lockedChatIds.size})")
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -159,17 +193,13 @@ fun ChatsListPane(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                listOf(
-                    "all" to "All",
-                    "direct" to "Chats",
-                    "groups" to "Groups",
-                    "vault" to "You",
-                ).forEach { (key, label) ->
+                filterOptions.forEach { (key, label) ->
                     FilterChip(
                         selected = filterMode == key,
                         onClick = { filterMode = key },
                         label = { Text(label) },
                         shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.testTag("chat_filter_$key"),
                     )
                 }
             }
@@ -197,18 +227,23 @@ fun ChatsListPane(
                 }
 
                 is UiState.Success -> {
-                    val filtered = remember(chatsState.data, searchQuery, filterMode) {
+                    val activeNowChats = remember(chatsState.data) {
+                        chatsState.data.filter { !it.isVault && !it.isGroup && it.peerOnline }
+                    }
+                    val filtered = remember(chatsState.data, searchQuery, filterMode, lockedChatIds) {
                         chatsState.data.filter { item ->
+                            val isLocked = item.thread.id in lockedChatIds
                             val matchesFilter = when (filterMode) {
                                 "vault" -> item.isVault
                                 "groups" -> item.isGroup
                                 "direct" -> !item.isVault && !item.isGroup
+                                "locked" -> isLocked
                                 else -> true
                             }
                             val q = searchQuery.trim().lowercase()
                             val matchesQuery = q.isEmpty() ||
                                 item.title.lowercase().contains(q) ||
-                                item.decryptedPreview.lowercase().contains(q)
+                                (!isLocked && item.decryptedPreview.lowercase().contains(q))
                             matchesFilter && matchesQuery
                         }
                     }
@@ -229,12 +264,13 @@ fun ChatsListPane(
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 Text(
-                                    text = "No chats yet",
+                                    text = if (filterMode == "locked") "No locked chats" else "No chats yet",
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Tap the button below to start a new chat or group.",
+                                    text = if (filterMode == "locked") "Long-press any chat to protect it with your PIN."
+                                    else "Tap the button below to start a new chat or group.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -245,12 +281,66 @@ fun ChatsListPane(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 92.dp),
                         ) {
+                            if (activeNowChats.isNotEmpty() && searchQuery.isBlank() && filterMode == "all") {
+                                item(key = "active_now_strip") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = "Active now",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState())
+                                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            activeNowChats.forEach { onlineChat ->
+                                                Column(
+                                                    modifier = Modifier
+                                                        .width(64.dp)
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .clickable { handleChatTap(onlineChat) }
+                                                        .padding(vertical = 4.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                ) {
+                                                    MonogramAvatar(
+                                                        name = onlineChat.title,
+                                                        colorIndex = onlineChat.avatarColorIndex,
+                                                        size = 48.dp,
+                                                        showOnlineDot = true,
+                                                    )
+                                                    Spacer(Modifier.height(4.dp))
+                                                    Text(
+                                                        text = onlineChat.title.substringBefore(" "),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             items(filtered, key = { it.thread.id }) { item ->
+                                val isLocked = item.thread.id in lockedChatIds && hasLockPin
+                                val draftText = drafts[item.thread.id].orEmpty()
                                 ChatListRow(
                                     item = item,
                                     selected = item.thread.id == selectedChatId,
                                     stealthMode = stealthMode,
-                                    onClick = { onSelectChat(item.thread.id) },
+                                    isLocked = isLocked,
+                                    draftText = draftText,
+                                    onClick = { handleChatTap(item) },
                                     onLongPress = { optionsTarget = item },
                                 )
                             }
@@ -269,7 +359,7 @@ fun ChatsListPane(
                 .clip(RoundedCornerShape(20.dp))
                 .background(
                     Brush.linearGradient(
-                        listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd)
+                        listOf(elziColors.pinkGradientStart, elziColors.pinkGradientEnd)
                     )
                 )
                 .clickable(onClick = onNewChatClick)
@@ -320,6 +410,34 @@ fun ChatsListPane(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    val targetIsLocked = target.thread.id in lockedChatIds && hasLockPin
+                    TextButton(
+                        onClick = {
+                            optionsTarget = null
+                            if (targetIsLocked) {
+                                pendingUnlockToRemoveLock = target
+                            } else if (hasLockPin) {
+                                ChatLockStore.setChatLocked(context, target.thread.id, true)
+                            } else {
+                                pendingSetPinToLock = target
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("toggle_chat_lock_option"),
+                    ) {
+                        Icon(
+                            imageVector = if (targetIsLocked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = if (targetIsLocked) "Unlock chat" else "Lock chat with PIN",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -327,6 +445,44 @@ fun ChatsListPane(
                     Text("Close")
                 }
             }
+        )
+    }
+
+    val unlockTarget = pendingUnlockToOpen
+    if (unlockTarget != null) {
+        ChatLockPinDialog(
+            mode = ChatLockPinMode.UNLOCK_CHAT,
+            chatTitle = unlockTarget.title,
+            onPinSuccess = {
+                pendingUnlockToOpen = null
+                onSelectChat(unlockTarget.thread.id)
+            },
+            onDismiss = { pendingUnlockToOpen = null },
+        )
+    }
+
+    val removeLockTarget = pendingUnlockToRemoveLock
+    if (removeLockTarget != null) {
+        ChatLockPinDialog(
+            mode = ChatLockPinMode.UNLOCK_CHAT,
+            chatTitle = removeLockTarget.title,
+            onPinSuccess = {
+                ChatLockStore.setChatLocked(context, removeLockTarget.thread.id, false)
+                pendingUnlockToRemoveLock = null
+            },
+            onDismiss = { pendingUnlockToRemoveLock = null },
+        )
+    }
+
+    val setPinTarget = pendingSetPinToLock
+    if (setPinTarget != null) {
+        ChatLockPinDialog(
+            mode = ChatLockPinMode.SET_PIN,
+            onPinSuccess = {
+                ChatLockStore.setChatLocked(context, setPinTarget.thread.id, true)
+                pendingSetPinToLock = null
+            },
+            onDismiss = { pendingSetPinToLock = null },
         )
     }
 }
@@ -337,6 +493,8 @@ private fun ChatListRow(
     item: ChatListItem,
     selected: Boolean,
     stealthMode: Boolean,
+    isLocked: Boolean,
+    draftText: String,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
 ) {
@@ -349,7 +507,7 @@ private fun ChatListRow(
             )
             .testTag("chat_item_${item.thread.id}"),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-        else androidx.compose.ui.graphics.Color.Transparent,
+        else Color.Transparent,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -391,39 +549,90 @@ private fun ChatListRow(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (item.typingLabel != null) {
-                        Text(
-                            text = item.typingLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        val previewIcon = when (item.thread.lastMessageType) {
-                            "image" -> Icons.Filled.Photo
-                            "audio" -> Icons.Filled.Mic
-                            "file" -> Icons.Filled.InsertDriveFile
-                            else -> null
-                        }
-                        if (previewIcon != null && !stealthMode) {
+                    when {
+                        isLocked -> {
                             Icon(
-                                imageVector = previewIcon,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Locked chat",
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(14.dp),
                             )
                             Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Locked chat • Tap to unlock",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
-                        Text(
-                            text = if (stealthMode) "Message" else item.decryptedPreview,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+
+                        draftText.isNotBlank() && !stealthMode -> {
+                            val primaryColor = MaterialTheme.colorScheme.primary
+                            val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(color = primaryColor, fontWeight = FontWeight.Bold)) {
+                                        append("Draft: ")
+                                    }
+                                    withStyle(SpanStyle(color = mutedColor)) {
+                                        append(draftText.replace('\n', ' '))
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        item.typingLabel != null -> {
+                            Text(
+                                text = item.typingLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        else -> {
+                            val previewIcon = when (item.thread.lastMessageType) {
+                                "image" -> Icons.Filled.Photo
+                                "audio" -> Icons.Filled.Mic
+                                "file" -> Icons.Filled.InsertDriveFile
+                                else -> null
+                            }
+                            if (previewIcon != null && !stealthMode) {
+                                Icon(
+                                    imageVector = previewIcon,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(5.dp))
+                            }
+                            Text(
+                                text = if (stealthMode) "Message" else item.decryptedPreview,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (isLocked) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = "Protected by PIN",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                     if (item.disappearingSeconds > 0L) {

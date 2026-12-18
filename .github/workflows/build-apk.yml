@@ -1,4 +1,4 @@
-name: Build Elzino APK
+name: Build Elzi APK
 
 on:
   push:
@@ -70,7 +70,7 @@ jobs:
               -alias androiddebugkey \
               -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Elzino Debug,O=Manisoft,C=US"
+              -dname "CN=Elzi Debug,O=Manisoft,C=US"
             cp debug.keystore .ci-keystore/debug.keystore
             KEYSTORE_SOURCE="newly generated and cached for future releases"
           elif [ ! -s .ci-keystore/debug.keystore ]; then
@@ -92,7 +92,7 @@ jobs:
           echo "Signing keystore source: $KEYSTORE_SOURCE"
           echo "Signing keystore SHA-1: $APK_SHA1_COLON"
           {
-            echo "### Elzino APK Signing Info"
+            echo "### Elzi APK Signing Info"
             echo "- **Keystore Source:** $KEYSTORE_SOURCE"
             echo "- **Signing SHA-1:** \`$APK_SHA1_COLON\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -100,24 +100,24 @@ jobs:
             echo "::warning::Keystore SHA-1 ($APK_SHA1_COLON) is NOT yet listed in app/google-services.json. Add it once in Firebase Console -> Project Settings -> Your apps; future cached builds will automatically reuse this exact SHA-1."
           fi
 
-      - name: Build Elzino APK
+      - name: Build Elzi APK
         run: |
           gradle :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
-          cp app/build/outputs/apk/debug/app-debug.apk Elzino.apk
+          cp app/build/outputs/apk/debug/app-debug.apk Elzi.apk
 
-      - name: Upload Elzino APK Artifact
+      - name: Upload Elzi APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Elzino-APK
-          path: Elzino.apk
+          name: Elzi-APK
+          path: Elzi.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release with direct Elzino.apk download
+      - name: Publish GitHub Release with direct Elzi.apk download
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v1.0.${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" Elzino.apk \
-            --title "Elzino $TAG (from Mani\$oft)" \
-            --notes "Elzino multi-phone Android messenger APK. Tap Elzino.apk below to install or share via Xender / Bluetooth."
+          gh release create "$TAG" Elzi.apk \
+            --title "Elzi $TAG (from Mani\$oft)" \
+            --notes "Elzi multi-phone Android messenger APK. Tap Elzi.apk below to install or share via Xender / Bluetooth."

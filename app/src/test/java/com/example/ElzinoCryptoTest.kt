@@ -2,8 +2,21 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.ui.graphics.Color
 import com.example.auth.isSha1ConfigError
-import com.example.crypto.ElzinoCryptoManager
+import com.example.crypto.ElziCryptoManager
+import com.example.data.AppAppearanceMode
+import com.example.data.AppAppearanceStore
+import com.example.data.ChatDraftStore
+import com.example.data.ChatFontScaleStore
+import com.example.data.ChatFontSize
+import com.example.data.ChatLockStore
+import com.example.data.ChatMoodTheme
+import com.example.data.ChatThemeStore
+import com.example.data.ElziMessageFormatter
+import com.example.data.ElziStickerCatalog
+import com.example.data.PinnedMessageStore
+import com.example.data.ScheduledMessageStore
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,11 +30,11 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
-class ElzinoCryptoTest {
+class ElziCryptoTest {
 
-    private fun newManager(): ElzinoCryptoManager {
+    private fun newManager(): ElziCryptoManager {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        return ElzinoCryptoManager(context)
+        return ElziCryptoManager(context)
     }
 
     @Test
@@ -52,7 +65,7 @@ class ElzinoCryptoTest {
     @Test
     fun `reinstall with fresh device storage still decrypts prior messages and binary media`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val beforeReinstall = ElzinoCryptoManager(context)
+        val beforeReinstall = ElziCryptoManager(context)
 
         val chatId = "dm_userA_userB"
         val participants = listOf("userA", "userB")
@@ -68,7 +81,7 @@ class ElzinoCryptoTest {
             .clear()
             .commit()
 
-        val afterReinstall = ElzinoCryptoManager(context)
+        val afterReinstall = ElziCryptoManager(context)
         val keyAfter = afterReinstall.deriveChatSessionKey(chatId, participants.reversed())
 
         assertEquals(
@@ -109,13 +122,13 @@ class ElzinoCryptoTest {
         val manager = newManager()
         val key = manager.deriveChatSessionKey("dm_a_b", listOf("a", "b"))
 
-        val first = manager.encryptText("Hello Elzino", key)
-        val second = manager.encryptText("Hello Elzino", key)
+        val first = manager.encryptText("Hello Elzi", key)
+        val second = manager.encryptText("Hello Elzi", key)
 
         assertNotEquals(first.ivBase64, second.ivBase64)
         assertNotEquals(first.ciphertextBase64, second.ciphertextBase64)
-        assertEquals("Hello Elzino", manager.decryptText(first.ciphertextBase64, first.ivBase64, key))
-        assertEquals("Hello Elzino", manager.decryptText(second.ciphertextBase64, second.ivBase64, key))
+        assertEquals("Hello Elzi", manager.decryptText(first.ciphertextBase64, first.ivBase64, key))
+        assertEquals("Hello Elzi", manager.decryptText(second.ciphertextBase64, second.ivBase64, key))
     }
 
     @Test
@@ -138,5 +151,217 @@ class ElzinoCryptoTest {
         assertTrue(isSha1ConfigError("16: Account reauth failed."))
         assertFalse(isSha1ConfigError("Network timeout while signing in"))
         assertFalse(isSha1ConfigError(null))
+    }
+
+    @Test
+    fun `encrypted poll round trips across two phones and aggregates votes cleanly`() {
+        val phoneA = newManager()
+        val phoneB = newManager()
+        val keyA = phoneA.deriveChatSessionKey("grp_party", listOf("u1", "u2", "u3"))
+        val keyB = phoneB.deriveChatSessionKey("grp_party", listOf("u3", "u1", "u2"))
+
+        val encoded = ElziMessageFormatter.encodePoll("Movie night?", listOf("Action", "Rom-Com", "Sci-Fi"))
+        val encrypted = phoneA.encryptText(encoded, keyA)
+        val decrypted = phoneB.decryptText(encrypted.ciphertextBase64, encrypted.ivBase64, keyB)
+
+        val poll = ElziMessageFormatter.parsePoll(decrypted!!)!!
+        assertEquals("Movie night?", poll.question)
+        assertEquals(listOf("Action", "Rom-Com", "Sci-Fi"), poll.options)
+        assertTrue(ElziMessageFormatter.formatChatListPreview(decrypted).contains("Poll: Movie night?"))
+
+        val reactions = mapOf(
+            "u1" to ElziMessageFormatter.pollVoteToken(0),
+            "u2" to ElziMessageFormatter.pollVoteToken(2),
+            "u3" to ElziMessageFormatter.pollVoteToken(0),
+        )
+        val votes = ElziMessageFormatter.extractPollVotes(reactions, poll.options.size)
+        assertEquals(setOf("u1", "u3"), votes[0])
+        assertEquals(emptySet<String>(), votes[1])
+        assertEquals(setOf("u2"), votes[2])
+        assertTrue(ElziMessageFormatter.isPollVoteValue(ElziMessageFormatter.pollVoteToken(1)))
+        assertFalse(ElziMessageFormatter.isPollVoteValue("❤️"))
+    }
+
+    @Test
+    fun `secret whisper hides preview text and parses both encoded and double-pipe spoilers`() {
+        val encoded = ElziMessageFormatter.encodeWhisper("Meet at 8pm!")
+        assertEquals("Meet at 8pm!", ElziMessageFormatter.parseWhisper(encoded))
+        assertEquals("Surprise gift", ElziMessageFormatter.parseWhisper("||Surprise gift||"))
+        assertNull(ElziMessageFormatter.parseWhisper("Regular message"))
+
+        val preview = ElziMessageFormatter.formatChatListPreview(encoded)
+        assertFalse(preview.contains("8pm"))
+        assertTrue(preview.contains("whisper", ignoreCase = true))
+    }
+
+    @Test
+    fun `rich markdown formatter renders styles, links, and per-chat mood themes persist`() {
+        val formatted = ElziMessageFormatter.formatRichMessageText(
+            rawText = "Hello *Elzi* _world_ ~old~ `code` https://elzi.app",
+            linkColor = Color.Blue,
+            codeBackground = Color.LightGray,
+            searchQuery = "Elzi",
+        )
+        assertTrue(formatted.text.contains("Hello Elzi world old  code  https://elzi.app"))
+        assertTrue(formatted.spanStyles.isNotEmpty())
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = ChatThemeStore(context)
+        assertEquals(ChatMoodTheme.ROSE_SILK, store.getTheme("chat_123"))
+        store.setTheme("chat_123", ChatMoodTheme.MIDNIGHT_VELVET)
+        assertEquals(ChatMoodTheme.MIDNIGHT_VELVET, store.getTheme("chat_123"))
+        assertEquals("Today", ElziMessageFormatter.formatDateHeader(System.currentTimeMillis()))
+    }
+
+    @Test
+    fun `encrypted shared checklist round trips across phones and tracks checked items cleanly`() {
+        val phoneA = newManager()
+        val phoneB = newManager()
+        val keyA = phoneA.deriveChatSessionKey("dm_plan", listOf("alice", "bob"))
+        val keyB = phoneB.deriveChatSessionKey("dm_plan", listOf("bob", "alice"))
+
+        val encoded = ElziMessageFormatter.encodeChecklist("Trip Packing", listOf("Passport", "Chargers", "Snacks"))
+        val encrypted = phoneA.encryptText(encoded, keyA)
+        val decrypted = phoneB.decryptText(encrypted.ciphertextBase64, encrypted.ivBase64, keyB)!!
+
+        val checklist = ElziMessageFormatter.parseChecklist(decrypted)!!
+        assertEquals("Trip Packing", checklist.title)
+        assertEquals(listOf("Passport", "Chargers", "Snacks"), checklist.items)
+        assertTrue(ElziMessageFormatter.formatChatListPreview(decrypted).contains("Checklist: Trip Packing"))
+
+        val reactions = mapOf(
+            ElziMessageFormatter.checklistReactionKey(0) to "checked",
+            ElziMessageFormatter.checklistReactionKey(2) to "checked",
+            "alice" to "❤️",
+        )
+        assertEquals(setOf(0, 2), ElziMessageFormatter.extractCheckedIndices(reactions, checklist.items.size))
+        assertTrue(ElziMessageFormatter.isInternalReactionEntry("chk_0", "checked"))
+        assertTrue(ElziMessageFormatter.isInternalReactionEntry("alice", "poll:1"))
+        assertFalse(ElziMessageFormatter.isInternalReactionEntry("alice", "❤️"))
+    }
+
+    @Test
+    fun `url extractor and contextual smart quick replies handle links, questions, and media`() {
+        val urls = ElziMessageFormatter.extractUrls("Check https://elzi.app and http://manisoft.dev/docs now!")
+        assertEquals(listOf("https://elzi.app", "http://manisoft.dev/docs"), urls)
+
+        val questionReplies = ElziMessageFormatter.suggestQuickReplies("Are you free tonight?", "text")
+        assertTrue(questionReplies.isNotEmpty())
+        assertTrue(questionReplies.any { it.contains("Yes", ignoreCase = true) })
+
+        val photoReplies = ElziMessageFormatter.suggestQuickReplies("", "image")
+        assertTrue(photoReplies.size >= 2)
+    }
+
+    @Test
+    fun `appearance, drafts, and pin chat lock stores persist and enforce security`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // Appearance Mode
+        AppAppearanceStore.init(context)
+        AppAppearanceStore.setMode(context, AppAppearanceMode.DARK)
+        assertEquals(AppAppearanceMode.DARK, AppAppearanceStore.mode.value)
+        AppAppearanceStore.init(context)
+        assertEquals(AppAppearanceMode.DARK, AppAppearanceStore.mode.value)
+
+        // Auto-saved Drafts
+        ChatDraftStore.init(context)
+        ChatDraftStore.saveDraft(context, "chat_abc", "See you at 7")
+        assertEquals("See you at 7", ChatDraftStore.getDraft(context, "chat_abc"))
+        ChatDraftStore.saveDraft(context, "chat_abc", "   ")
+        assertEquals("", ChatDraftStore.getDraft(context, "chat_abc"))
+
+        // PIN Chat Lock
+        ChatLockStore.clearPinAndUnlockAll(context)
+        assertFalse(ChatLockStore.setPin(context, "12")) // too short
+        assertFalse(ChatLockStore.setPin(context, "abcd")) // non-digits
+        assertTrue(ChatLockStore.setPin(context, "2580"))
+        assertTrue(ChatLockStore.hasPin.value)
+        assertTrue(ChatLockStore.verifyPin(context, "2580"))
+        assertFalse(ChatLockStore.verifyPin(context, "9999"))
+
+        ChatLockStore.setChatLocked(context, "dm_secret", true)
+        assertTrue(ChatLockStore.isChatLocked("dm_secret"))
+        ChatLockStore.clearPinAndUnlockAll(context)
+        assertFalse(ChatLockStore.hasPin.value)
+        assertFalse(ChatLockStore.isChatLocked("dm_secret"))
+    }
+
+    @Test
+    fun `encrypted event with RSVPs and expressive stickers round trip cleanly across phones`() {
+        val phoneA = newManager()
+        val phoneB = newManager()
+        val keyA = phoneA.deriveChatSessionKey("grp_brunch", listOf("u1", "u2"))
+        val keyB = phoneB.deriveChatSessionKey("grp_brunch", listOf("u2", "u1"))
+
+        val encodedEvent = ElziMessageFormatter.encodeEvent(
+            title = "Sunday Brunch",
+            dateTime = "Sunday, 11:00 AM",
+            location = "Blossom Cafe",
+            note = "Bring sunglasses!",
+        )
+        val encryptedEvent = phoneA.encryptText(encodedEvent, keyA)
+        val decryptedEvent = phoneB.decryptText(encryptedEvent.ciphertextBase64, encryptedEvent.ivBase64, keyB)!!
+        val event = ElziMessageFormatter.parseEvent(decryptedEvent)!!
+
+        assertEquals("Sunday Brunch", event.title)
+        assertEquals("Sunday, 11:00 AM", event.dateTime)
+        assertEquals("Blossom Cafe", event.location)
+        assertEquals("Bring sunglasses!", event.note)
+        assertTrue(ElziMessageFormatter.formatChatListPreview(decryptedEvent).contains("Event: Sunday Brunch"))
+
+        val rsvpReactions = mapOf(
+            "u1" to ElziMessageFormatter.rsvpReactionToken("yes"),
+            "u2" to ElziMessageFormatter.rsvpReactionToken("maybe"),
+            "u3" to ElziMessageFormatter.rsvpReactionToken("no"),
+        )
+        val rsvps = ElziMessageFormatter.extractEventRsvps(rsvpReactions)
+        assertEquals(setOf("u1"), rsvps.goingUids)
+        assertEquals(setOf("u2"), rsvps.maybeUids)
+        assertEquals(setOf("u3"), rsvps.cantGoUids)
+        assertTrue(ElziMessageFormatter.isInternalReactionEntry("u1", ElziMessageFormatter.rsvpReactionToken("yes")))
+
+        // Expressive Sticker round-trip
+        val sticker = ElziStickerCatalog.first()
+        val encodedSticker = ElziMessageFormatter.encodeSticker(sticker)
+        val parsedSticker = ElziMessageFormatter.parseSticker(encodedSticker)!!
+        assertEquals(sticker.id, parsedSticker.id)
+        assertEquals(sticker.label, parsedSticker.label)
+        assertTrue(ElziMessageFormatter.formatChatListPreview(encodedSticker).contains("Sticker:"))
+    }
+
+    @Test
+    fun `font scale, pinned message, and scheduled message stores persist and trigger on time`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // Chat Font Scale
+        ChatFontScaleStore.init(context)
+        ChatFontScaleStore.setFontSize(context, ChatFontSize.LARGE)
+        assertEquals(ChatFontSize.LARGE, ChatFontScaleStore.fontSize.value)
+        ChatFontScaleStore.init(context)
+        assertEquals(ChatFontSize.LARGE, ChatFontScaleStore.fontSize.value)
+
+        // Pinned Message Store
+        PinnedMessageStore.init(context)
+        PinnedMessageStore.pinMessage(context, "dm_1", "msg_42", "Alice", "Wi-Fi password is rose")
+        assertEquals("msg_42", PinnedMessageStore.pins.value["dm_1"]?.messageId)
+        PinnedMessageStore.init(context)
+        assertEquals("Alice", PinnedMessageStore.pins.value["dm_1"]?.senderName)
+        PinnedMessageStore.unpinMessage(context, "dm_1")
+        assertNull(PinnedMessageStore.pins.value["dm_1"])
+
+        // Scheduled Message Store
+        ScheduledMessageStore.init(context)
+        val now = 1_000_000L
+        val dueItem = ScheduledMessageStore.schedule(context, "dm_1", "Happy birthday!", now - 1000L)
+        val futureItem = ScheduledMessageStore.schedule(context, "dm_1", "See you tomorrow!", now + 60_000L)
+
+        assertEquals(2, ScheduledMessageStore.forChat("dm_1").size)
+        val due = ScheduledMessageStore.dueMessages(nowMs = now)
+        assertEquals(listOf(dueItem.id), due.map { it.id })
+
+        ScheduledMessageStore.remove(context, dueItem.id)
+        ScheduledMessageStore.remove(context, futureItem.id)
+        assertTrue(ScheduledMessageStore.forChat("dm_1").isEmpty())
     }
 }

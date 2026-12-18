@@ -16,7 +16,7 @@ data class RecordedVoiceNote(
 )
 
 /**
- * Manages real AAC/M4A voice note recording and playback for Elzino encrypted audio messages.
+ * Manages real AAC/M4A voice note recording and playback for Elzi encrypted audio messages.
  */
 class VoiceNoteManager(context: Context) {
 
@@ -31,12 +31,37 @@ class VoiceNoteManager(context: Context) {
     private val _playingMessageId = MutableStateFlow<String?>(null)
     val playingMessageId: StateFlow<String?> = _playingMessageId.asStateFlow()
 
+    private val _playbackSpeed = MutableStateFlow(1.0f)
+    val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
+
+    fun cyclePlaybackSpeed(): Float {
+        val next = when (_playbackSpeed.value) {
+            1.0f -> 1.5f
+            1.5f -> 2.0f
+            else -> 1.0f
+        }
+        _playbackSpeed.value = next
+        applySpeedToPlayer(player, next)
+        return next
+    }
+
+    private fun applySpeedToPlayer(mediaPlayer: MediaPlayer?, speed: Float) {
+        if (mediaPlayer == null) return
+        try {
+            val params = mediaPlayer.playbackParams
+            params.speed = speed
+            mediaPlayer.playbackParams = params
+        } catch (e: Exception) {
+            Log.w(TAG, "Playback speed adjustment unsupported on this device: ${e.message}")
+        }
+    }
+
     fun startRecording(): Result<Unit> {
         return try {
             stopPlayback()
             cancelRecording()
 
-            val outFile = File(appContext.cacheDir, "elzino_voice_${System.currentTimeMillis()}.m4a")
+            val outFile = File(appContext.cacheDir, "elzi_voice_${System.currentTimeMillis()}.m4a")
             val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(appContext)
             } else {
@@ -115,7 +140,7 @@ class VoiceNoteManager(context: Context) {
             }
             stopPlayback()
 
-            val temp = File(appContext.cacheDir, "elzino_play_${messageId.take(24)}.m4a")
+            val temp = File(appContext.cacheDir, "elzi_play_${messageId.take(24)}.m4a")
             temp.writeBytes(decryptedAudioBytes)
             playbackTempFile = temp
 
@@ -129,6 +154,7 @@ class VoiceNoteManager(context: Context) {
                     true
                 }
                 prepare()
+                applySpeedToPlayer(this, _playbackSpeed.value)
                 start()
             }
             player = mp
@@ -162,6 +188,6 @@ class VoiceNoteManager(context: Context) {
     }
 
     private companion object {
-        const val TAG = "ElzinoVoice"
+        const val TAG = "ElziVoice"
     }
 }

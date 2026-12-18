@@ -2,7 +2,7 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Elzino Signature Pink Palette — Rose Silk, Satin Blush & Rose-Gold
+// Elzi Signature Pink Palette — Rose Silk, Satin Blush & Rose-Gold
 val RosePrimary = Color(0xFFE91E78)        // Rich vibrant rose-pink (Light primary)
 val RoseLuminous = Color(0xFFFF5BA3)       // Glowing blossom pink (Dark primary)
 val RosePetalBright = Color(0xFFFF8BC2)    // Soft luminous pink highlight

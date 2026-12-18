@@ -60,7 +60,7 @@ import com.example.data.UserAccount
 import com.example.data.VaultStats
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.LocalElzinoColors
+import com.example.ui.theme.LocalElziColors
 
 @Composable
 fun SecretPinGateDialog(
@@ -68,7 +68,7 @@ fun SecretPinGateDialog(
     onUnlocked: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
     var enteredPin by remember { mutableStateOf("") }
     var wrongPin by remember { mutableStateOf(false) }
 
@@ -78,7 +78,7 @@ fun SecretPinGateDialog(
             Icon(
                 imageVector = Icons.Filled.AdminPanelSettings,
                 contentDescription = null,
-                tint = elzinoColors.goldBadge,
+                tint = elziColors.goldBadge,
                 modifier = Modifier.size(28.dp),
             )
         },
@@ -141,7 +141,7 @@ fun ManisoftSecretPanelDialog(
     onSaveSecretSettings: (newPin: String, stealthMode: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
     var selectedSection by remember { mutableIntStateOf(0) } // 0 = Overview, 1 = Ciphertext, 2 = Security
     var newPin by remember(userAccount?.secretPin) {
         mutableStateOf(userAccount?.secretPin?.ifBlank { DEFAULT_SECRET_PIN } ?: DEFAULT_SECRET_PIN)
@@ -162,7 +162,7 @@ fun ManisoftSecretPanelDialog(
             // Header
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(0.5.dp, elzinoColors.goldBadge.copy(alpha = 0.4f)),
+                border = BorderStroke(0.5.dp, elziColors.goldBadge.copy(alpha = 0.4f)),
             ) {
                 Row(
                     modifier = Modifier
@@ -173,7 +173,7 @@ fun ManisoftSecretPanelDialog(
                     Icon(
                         imageVector = Icons.Filled.AdminPanelSettings,
                         contentDescription = null,
-                        tint = elzinoColors.goldBadge,
+                        tint = elziColors.goldBadge,
                         modifier = Modifier.size(26.dp),
                     )
                     Spacer(Modifier.width(10.dp))
@@ -181,7 +181,7 @@ fun ManisoftSecretPanelDialog(
                         Text(
                             text = "Mani\$oft Secret Panel",
                             style = MaterialTheme.typography.titleLarge,
-                            color = elzinoColors.goldBadge,
+                            color = elziColors.goldBadge,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
@@ -257,14 +257,14 @@ fun ManisoftSecretPanelDialog(
                         item {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                color = elzinoColors.goldContainer,
+                                color = elziColors.goldContainer,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(Icons.Filled.Lock, contentDescription = null, tint = elzinoColors.goldBadge)
+                                    Icon(Icons.Filled.Lock, contentDescription = null, tint = elziColors.goldBadge)
                                     Spacer(Modifier.width(10.dp))
                                     Text(
                                         text = "Live AES-256-GCM ciphertexts synced over Cloud Firestore for the currently opened chat. Zero plaintext leaves your device.",
@@ -319,7 +319,7 @@ fun ManisoftSecretPanelDialog(
                                             text = "IV: ${rec.ivPreview}" + if (rec.hasEncryptedMedia) "  •  [+AES MEDIA]" else "",
                                             fontFamily = JetBrainsMonoFamily,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = elzinoColors.goldBadge,
+                                            color = elziColors.goldBadge,
                                         )
                                     }
                                 }
@@ -340,7 +340,7 @@ fun ManisoftSecretPanelDialog(
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Filled.Security, contentDescription = null, tint = elzinoColors.goldBadge)
+                                        Icon(Icons.Filled.Security, contentDescription = null, tint = elziColors.goldBadge)
                                         Spacer(Modifier.width(8.dp))
                                         Text("Secret Panel Passcode & Stealth", style = MaterialTheme.typography.titleMedium)
                                     }

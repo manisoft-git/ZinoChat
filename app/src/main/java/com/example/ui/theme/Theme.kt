@@ -11,7 +11,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 @Immutable
-data class ElzinoExtendedColors(
+data class ElziExtendedColors(
     val outgoingBubble: Color,
     val outgoingBubbleEnd: Color,
     val incomingBubble: Color,
@@ -27,8 +27,8 @@ data class ElzinoExtendedColors(
     val isDark: Boolean,
 )
 
-val LocalElzinoColors = staticCompositionLocalOf {
-    ElzinoExtendedColors(
+val LocalElziColors = staticCompositionLocalOf {
+    ElziExtendedColors(
         outgoingBubble = OutgoingBubbleLight,
         outgoingBubbleEnd = OutgoingBubbleLightEnd,
         incomingBubble = IncomingBubbleLight,
@@ -45,7 +45,7 @@ val LocalElzinoColors = staticCompositionLocalOf {
     )
 }
 
-private val ElzinoDarkColorScheme = darkColorScheme(
+private val ElziDarkColorScheme = darkColorScheme(
     primary = RoseLuminous,
     onPrimary = Color.White,
     primaryContainer = RoseContainerDark,
@@ -71,7 +71,7 @@ private val ElzinoDarkColorScheme = darkColorScheme(
     onErrorContainer = Color(0xFFFFD9E2),
 )
 
-private val ElzinoLightColorScheme = lightColorScheme(
+private val ElziLightColorScheme = lightColorScheme(
     primary = RosePrimary,
     onPrimary = Color.White,
     primaryContainer = RoseContainerLight,
@@ -97,13 +97,13 @@ private val ElzinoLightColorScheme = lightColorScheme(
 )
 
 @Composable
-fun ElzinoTheme(
+fun ElziTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) ElzinoDarkColorScheme else ElzinoLightColorScheme
+    val colorScheme = if (darkTheme) ElziDarkColorScheme else ElziLightColorScheme
     val extendedColors = if (darkTheme) {
-        ElzinoExtendedColors(
+        ElziExtendedColors(
             outgoingBubble = OutgoingBubbleDark,
             outgoingBubbleEnd = OutgoingBubbleDarkEnd,
             incomingBubble = IncomingBubbleDark,
@@ -119,7 +119,7 @@ fun ElzinoTheme(
             isDark = true,
         )
     } else {
-        ElzinoExtendedColors(
+        ElziExtendedColors(
             outgoingBubble = OutgoingBubbleLight,
             outgoingBubbleEnd = OutgoingBubbleLightEnd,
             incomingBubble = IncomingBubbleLight,
@@ -136,10 +136,10 @@ fun ElzinoTheme(
         )
     }
 
-    CompositionLocalProvider(LocalElzinoColors provides extendedColors) {
+    CompositionLocalProvider(LocalElziColors provides extendedColors) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = ElzinoTypography,
+            typography = ElziTypography,
             content = content
         )
     }

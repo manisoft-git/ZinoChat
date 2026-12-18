@@ -65,7 +65,7 @@ import com.example.data.CallSession
 import com.example.data.DirectoryProfile
 import com.example.data.UiState
 import com.example.ui.theme.ErrorRed
-import com.example.ui.theme.LocalElzinoColors
+import com.example.ui.theme.LocalElziColors
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -78,7 +78,7 @@ fun CallsScreen(
     onStartCall: (peerUid: String, peerName: String, callType: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
     var showNewCallSheet by remember { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -129,7 +129,7 @@ fun CallsScreen(
                                 Text("No recent calls", style = MaterialTheme.typography.titleMedium)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Tap the call button below to place a voice or video call to any Elzino contact.",
+                                    text = "Tap the call button below to place a voice or video call to any Elzi contact.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -216,7 +216,7 @@ fun CallsScreen(
                 .clip(RoundedCornerShape(20.dp))
                 .background(
                     Brush.linearGradient(
-                        listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd)
+                        listOf(elziColors.pinkGradientStart, elziColors.pinkGradientEnd)
                     )
                 )
                 .clickable { showNewCallSheet = true }
@@ -302,7 +302,7 @@ fun ActiveCallOverlay(
     onDecline: () -> Unit,
     onEnd: (durationSec: Int, wasConnected: Boolean) -> Unit,
 ) {
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
     val isIncoming = call.calleeUid == currentUserId
     val peerName = if (isIncoming) call.callerName else call.calleeName
     val peerUid = if (isIncoming) call.callerUid else call.calleeUid
@@ -391,7 +391,7 @@ fun ActiveCallOverlay(
                     Text(
                         text = when {
                             call.status == "connected" -> "Connected • ${formatDuration(elapsedSec)}"
-                            isIncoming -> "Incoming Elzino ${call.callType} call…"
+                            isIncoming -> "Incoming Elzi ${call.callType} call…"
                             else -> "Ringing…"
                         },
                         style = MaterialTheme.typography.titleMedium,

@@ -25,11 +25,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DataSaverOn
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -37,8 +41,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,13 +58,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.AppAppearanceMode
+import com.example.data.AppAppearanceStore
+import com.example.data.ChatFontScaleStore
+import com.example.data.ChatFontSize
+import com.example.data.ChatLockStore
 import com.example.data.DirectoryProfile
 import com.example.data.UserAccount
 import com.example.ui.theme.AvatarPalette
@@ -76,9 +89,17 @@ fun SettingsScreen(
     onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val openSecretPanel = LocalSecretPanelTrigger.current
+    val appearanceMode by AppAppearanceStore.mode.collectAsStateWithLifecycle()
+    val chatFontSize by ChatFontScaleStore.fontSize.collectAsStateWithLifecycle()
+    val hasChatLockPin by ChatLockStore.hasPin.collectAsStateWithLifecycle()
+    val lockedChatIds by ChatLockStore.lockedChatIds.collectAsStateWithLifecycle()
 
     var showEditProfileSheet by remember { mutableStateOf(false) }
+    var showAppearanceDialog by remember { mutableStateOf(false) }
+    var showFontSizeDialog by remember { mutableStateOf(false) }
+    var showChatLockDialog by remember { mutableStateOf(false) }
     var tapCount by remember { mutableIntStateOf(0) }
     var lastTapMs by remember { mutableLongStateOf(0L) }
 
@@ -120,22 +141,22 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MonogramAvatar(
-                    name = ownProfile?.displayName?.ifBlank { "Elzino" } ?: "Elzino",
+                    name = ownProfile?.displayName?.ifBlank { "Elzi" } ?: "Elzi",
                     colorIndex = ownProfile?.avatarColor?.toInt() ?: 0,
                     size = 60.dp,
                 )
                 Spacer(Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = ownProfile?.displayName?.ifBlank { "Elzino User" } ?: "Elzino User",
+                        text = ownProfile?.displayName?.ifBlank { "Elzi User" } ?: "Elzi User",
                         style = MaterialTheme.typography.titleLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = ownProfile?.statusBio?.ifBlank { "Hey there! I am using Elzino." }
-                            ?: "Hey there! I am using Elzino.",
+                        text = ownProfile?.statusBio?.ifBlank { "Hey there! I am using Elzi." }
+                            ?: "Hey there! I am using Elzi.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -165,11 +186,11 @@ fun SettingsScreen(
                 modifier = Modifier.padding(vertical = 4.dp),
             )
 
-            // Invite & Share Elzino with Friends
+            // Invite & Share Elzi with Friends
             SettingsActionRow(
                 icon = Icons.Filled.Share,
                 title = "Invite a friend",
-                subtitle = "Share Elzino so friends can chat with you",
+                subtitle = "Share Elzi so friends can chat with you",
                 iconTint = MaterialTheme.colorScheme.primary,
                 onClick = onInviteFriends,
                 modifier = Modifier.testTag("settings_invite_friends"),
@@ -182,6 +203,40 @@ fun SettingsScreen(
                 subtitle = if (starredCount == 0) "None" else "$starredCount saved",
                 onClick = onOpenStarred,
                 modifier = Modifier.testTag("settings_starred_card"),
+            )
+
+            // Appearance (Light / Dark / System)
+            SettingsActionRow(
+                icon = Icons.Filled.DarkMode,
+                title = "Appearance",
+                subtitle = appearanceMode.label,
+                iconTint = MaterialTheme.colorScheme.primary,
+                onClick = { showAppearanceDialog = true },
+                modifier = Modifier.testTag("settings_appearance_row"),
+            )
+
+            // Chat Text Size
+            SettingsActionRow(
+                icon = Icons.Filled.FormatSize,
+                title = "Chat text size",
+                subtitle = chatFontSize.label,
+                onClick = { showFontSizeDialog = true },
+                modifier = Modifier.testTag("settings_font_size_row"),
+            )
+
+            // Chat Lock PIN
+            SettingsActionRow(
+                icon = Icons.Filled.Lock,
+                title = "Chat Lock PIN",
+                subtitle = if (hasChatLockPin) {
+                    val count = lockedChatIds.size
+                    if (count == 0) "PIN active • Long-press any chat to lock"
+                    else "PIN active • $count ${if (count == 1) "chat" else "chats"} locked"
+                } else {
+                    "Protect private chats with a 4–6 digit PIN"
+                },
+                onClick = { showChatLockDialog = true },
+                modifier = Modifier.testTag("settings_chat_lock_row"),
             )
 
             // Read Receipts
@@ -391,6 +446,102 @@ fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
             }
         }
+    }
+
+    if (showAppearanceDialog) {
+        AlertDialog(
+            onDismissRequest = { showAppearanceDialog = false },
+            icon = { Icon(Icons.Filled.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Appearance") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AppAppearanceMode.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    AppAppearanceStore.setMode(context, option)
+                                    showAppearanceDialog = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp)
+                                .testTag("appearance_option_${option.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = appearanceMode == option,
+                                onClick = {
+                                    AppAppearanceStore.setMode(context, option)
+                                    showAppearanceDialog = false
+                                },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAppearanceDialog = false }) {
+                    Text("Close")
+                }
+            },
+        )
+    }
+
+    if (showFontSizeDialog) {
+        AlertDialog(
+            onDismissRequest = { showFontSizeDialog = false },
+            icon = { Icon(Icons.Filled.FormatSize, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Chat Text Size") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ChatFontSize.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    ChatFontScaleStore.setFontSize(context, option)
+                                    showFontSizeDialog = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp)
+                                .testTag("font_size_option_${option.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = chatFontSize == option,
+                                onClick = {
+                                    ChatFontScaleStore.setFontSize(context, option)
+                                    showFontSizeDialog = false
+                                },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFontSizeDialog = false }) {
+                    Text("Close")
+                }
+            },
+        )
+    }
+
+    if (showChatLockDialog) {
+        ChatLockPinDialog(
+            mode = if (hasChatLockPin) ChatLockPinMode.MANAGE_PIN else ChatLockPinMode.SET_PIN,
+            onPinSuccess = { showChatLockDialog = false },
+            onDismiss = { showChatLockDialog = false },
+        )
     }
 }
 

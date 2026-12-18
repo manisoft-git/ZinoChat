@@ -35,7 +35,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
-private const val TAG = "ElzinoAuth"
+private const val TAG = "ElziAuth"
 private const val SIGN_IN_TIMEOUT_MS = 25_000L
 
 private tailrec fun Context?.findActivity(): Activity? = when (this) {
@@ -218,7 +218,7 @@ private fun formatGoogleSignInError(raw: String?): String {
 /**
  * Safely clears Credential Manager state and signs out of Firebase Auth inside NonCancellable.
  */
-fun signOutFromElzino(
+fun signOutFromElzi(
     credentialManager: CredentialManager,
     scope: CoroutineScope,
     beforeSignOut: suspend () -> Unit = {},

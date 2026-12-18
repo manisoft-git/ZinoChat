@@ -4,7 +4,7 @@ import android.content.Context
 import android.util.Base64
 import com.example.R
 import com.example.crypto.CloudKeyBackup
-import com.example.crypto.ElzinoCryptoManager
+import com.example.crypto.ElziCryptoManager
 import com.example.crypto.IdentityKeyBundle
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -26,11 +26,11 @@ import javax.crypto.SecretKey
 import kotlin.math.abs
 
 /**
- * Multi-phone real-time Firestore repository for Elzino (from Mani$oft).
+ * Multi-phone real-time Firestore repository for Elzi (from Mani$oft).
  * Every message, photo, voice note, and document is encrypted on-device with
  * ECDH P-256 + AES-256-GCM before syncing across phones via Cloud Firestore.
  */
-class ElzinoRepository(
+class ElziRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
 ) {
@@ -169,7 +169,7 @@ class ElzinoRepository(
 
     suspend fun bootstrapAuthenticatedUser(
         identityKeys: IdentityKeyBundle,
-        cryptoManager: ElzinoCryptoManager,
+        cryptoManager: ElziCryptoManager,
     ): Result<IdentityKeyBundle> {
         val currentUser = auth.currentUser
             ?: return Result.failure(IllegalStateException("Not signed in"))
@@ -239,7 +239,7 @@ class ElzinoRepository(
             val rawName = currentUser.displayName?.trim()
                 ?.ifBlank { email?.substringBefore("@") }
                 ?.take(60)
-                ?.ifBlank { "Elzino User" } ?: "Elzino User"
+                ?.ifBlank { "Elzi User" } ?: "Elzi User"
 
             if (!dirSnap.exists()) {
                 val handle = sanitizeHandle(email?.substringBefore("@") ?: rawName)
@@ -247,7 +247,7 @@ class ElzinoRepository(
                     "userId" to uid,
                     "displayName" to rawName,
                     "handle" to handle,
-                    "statusBio" to "Hey there! I am using Elzino.",
+                    "statusBio" to "Hey there! I am using Elzi.",
                     "avatarColor" to ((uid.hashCode() and 0x7FFFFFFF) % 8).toLong(),
                     "publicKey" to activeKeys.publicKeyBase64,
                     "keyFingerprint" to activeKeys.fingerprint,
@@ -381,7 +381,7 @@ class ElzinoRepository(
                 "participantUids" to participants,
                 "creatorUid" to uid,
                 "peerUid" to peer.userId,
-                "creatorName" to me.displayName.take(60).ifBlank { "Elzino User" },
+                "creatorName" to me.displayName.take(60).ifBlank { "Elzi User" },
                 "peerName" to (if (isVault) "${me.displayName} (You)" else peer.displayName).take(60).ifBlank { "Friend" },
                 "creatorPublicKey" to me.publicKey,
                 "peerPublicKey" to peer.publicKey,
@@ -423,7 +423,7 @@ class ElzinoRepository(
         me: DirectoryProfile,
         members: List<DirectoryProfile>,
         identityKeys: IdentityKeyBundle,
-        cryptoManager: ElzinoCryptoManager,
+        cryptoManager: ElziCryptoManager,
     ): Result<ChatThread> {
         var path = "chats"
         return try {
@@ -453,7 +453,7 @@ class ElzinoRepository(
                 "participantUids" to participantUids,
                 "creatorUid" to uid,
                 "peerUid" to uid,
-                "creatorName" to me.displayName.take(60).ifBlank { "Elzino User" },
+                "creatorName" to me.displayName.take(60).ifBlank { "Elzi User" },
                 "peerName" to cleanName,
                 "creatorPublicKey" to me.publicKey,
                 "peerPublicKey" to me.publicKey,
@@ -503,7 +503,7 @@ class ElzinoRepository(
         sender: DirectoryProfile,
         plaintext: String,
         sessionKey: SecretKey,
-        cryptoManager: ElzinoCryptoManager,
+        cryptoManager: ElziCryptoManager,
         replyTo: ReplyContext? = null,
         forwarded: Boolean = false,
         senderPublicKey: String = sender.publicKey,
@@ -521,7 +521,7 @@ class ElzinoRepository(
             val payload = mapOf(
                 "chatId" to chat.id,
                 "senderUid" to uid,
-                "senderName" to sender.displayName.take(60).ifBlank { "Elzino User" },
+                "senderName" to sender.displayName.take(60).ifBlank { "Elzi User" },
                 "participantUids" to chat.participantUids,
                 "messageType" to "text",
                 "ciphertext" to encrypted.ciphertextBase64,
@@ -559,7 +559,7 @@ class ElzinoRepository(
         media: PreparedMedia,
         caption: String,
         sessionKey: SecretKey,
-        cryptoManager: ElzinoCryptoManager,
+        cryptoManager: ElziCryptoManager,
         replyTo: ReplyContext? = null,
         senderPublicKey: String = sender.publicKey,
     ): Result<Unit> {
@@ -579,7 +579,7 @@ class ElzinoRepository(
             val payload = mapOf(
                 "chatId" to chat.id,
                 "senderUid" to uid,
-                "senderName" to sender.displayName.take(60).ifBlank { "Elzino User" },
+                "senderName" to sender.displayName.take(60).ifBlank { "Elzi User" },
                 "participantUids" to chat.participantUids,
                 "messageType" to "image",
                 "ciphertext" to encryptedCaption.ciphertextBase64,
@@ -621,7 +621,7 @@ class ElzinoRepository(
         sender: DirectoryProfile,
         voiceNote: RecordedVoiceNote,
         sessionKey: SecretKey,
-        cryptoManager: ElzinoCryptoManager,
+        cryptoManager: ElziCryptoManager,
         replyTo: ReplyContext? = null,
         senderPublicKey: String = sender.publicKey,
     ): Result<Unit> {
@@ -639,7 +639,7 @@ class ElzinoRepository(
             val payload = mapOf(
                 "chatId" to chat.id,
                 "senderUid" to uid,
-                "senderName" to sender.displayName.take(60).ifBlank { "Elzino User" },
+                "senderName" to sender.displayName.take(60).ifBlank { "Elzi User" },
                 "participantUids" to chat.participantUids,
                 "messageType" to "audio",
                 "ciphertext" to encryptedLabel.ciphertextBase64,
@@ -681,7 +681,7 @@ class ElzinoRepository(
         sender: DirectoryProfile,
         document: PreparedDocument,
         sessionKey: SecretKey,
-        cryptoManager: ElzinoCryptoManager,
+        cryptoManager: ElziCryptoManager,
         replyTo: ReplyContext? = null,
         senderPublicKey: String = sender.publicKey,
     ): Result<Unit> {
@@ -699,7 +699,7 @@ class ElzinoRepository(
             val payload = mapOf(
                 "chatId" to chat.id,
                 "senderUid" to uid,
-                "senderName" to sender.displayName.take(60).ifBlank { "Elzino User" },
+                "senderName" to sender.displayName.take(60).ifBlank { "Elzi User" },
                 "participantUids" to chat.participantUids,
                 "messageType" to "file",
                 "ciphertext" to encryptedLabel.ciphertextBase64,
@@ -794,12 +794,41 @@ class ElzinoRepository(
         }
     }
 
+    suspend fun toggleChecklistItem(
+        chatId: String,
+        messageId: String,
+        currentReactions: Map<String, String>,
+        itemIndex: Int,
+    ): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            requireUserId()
+            val key = ElziMessageFormatter.checklistReactionKey(itemIndex)
+            val updated = currentReactions.toMutableMap()
+            if (updated[key] == "checked") updated.remove(key) else updated[key] = "checked"
+            db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "reactions" to updated,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun editTextMessage(
         chatId: String,
         messageId: String,
         newPlaintext: String,
         sessionKey: SecretKey,
-        cryptoManager: ElzinoCryptoManager,
+        cryptoManager: ElziCryptoManager,
     ): Result<Unit> {
         val path = "chats/$chatId/messages/$messageId"
         return try {
@@ -1021,7 +1050,7 @@ class ElzinoRepository(
             db.collection("statuses").document(statusId).set(
                 mapOf(
                     "userId" to uid,
-                    "authorName" to author.displayName.take(60).ifBlank { "Elzino User" },
+                    "authorName" to author.displayName.take(60).ifBlank { "Elzi User" },
                     "authorColor" to author.avatarColor.coerceIn(0L, 7L),
                     "statusType" to "text",
                     "text" to clean,
@@ -1056,7 +1085,7 @@ class ElzinoRepository(
             db.collection("statuses").document(statusId).set(
                 mapOf(
                     "userId" to uid,
-                    "authorName" to author.displayName.take(60).ifBlank { "Elzino User" },
+                    "authorName" to author.displayName.take(60).ifBlank { "Elzi User" },
                     "authorColor" to author.avatarColor.coerceIn(0L, 7L),
                     "statusType" to "image",
                     "text" to caption.trim().take(400),
@@ -1128,7 +1157,7 @@ class ElzinoRepository(
                     "participantUids" to listOf(uid, calleeUid),
                     "callerUid" to uid,
                     "calleeUid" to calleeUid,
-                    "callerName" to callerName.take(60).ifBlank { "Elzino User" },
+                    "callerName" to callerName.take(60).ifBlank { "Elzi User" },
                     "calleeName" to calleeName.take(60).ifBlank { "Friend" },
                     "callType" to if (callType == "video") "video" else "voice",
                     "status" to "ringing",

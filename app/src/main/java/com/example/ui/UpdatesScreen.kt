@@ -75,7 +75,7 @@ import com.example.data.DirectoryProfile
 import com.example.data.StatusUpdate
 import com.example.data.UiState
 import com.example.ui.theme.AvatarPalette
-import com.example.ui.theme.LocalElzinoColors
+import com.example.ui.theme.LocalElziColors
 import kotlinx.coroutines.delay
 
 @Composable
@@ -90,7 +90,7 @@ fun UpdatesScreen(
     onDeleteStatus: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
     var showTextComposer by remember { mutableStateOf(false) }
     var pendingImageUri by remember { mutableStateOf<Uri?>(null) }
     var viewingStatus by remember { mutableStateOf<StatusUpdate?>(null) }
@@ -173,10 +173,10 @@ fun UpdatesScreen(
                                                             width = 2.8.dp,
                                                             brush = Brush.sweepGradient(
                                                                 listOf(
-                                                                    elzinoColors.storyRingStart,
-                                                                    elzinoColors.storyRingMid,
-                                                                    elzinoColors.storyRingEnd,
-                                                                    elzinoColors.storyRingStart,
+                                                                    elziColors.storyRingStart,
+                                                                    elziColors.storyRingMid,
+                                                                    elziColors.storyRingEnd,
+                                                                    elziColors.storyRingStart,
                                                                 )
                                                             ),
                                                             shape = CircleShape,
@@ -319,7 +319,7 @@ fun UpdatesScreen(
                     .clip(RoundedCornerShape(20.dp))
                     .background(
                         Brush.linearGradient(
-                            listOf(elzinoColors.pinkGradientStart, elzinoColors.pinkGradientEnd)
+                            listOf(elziColors.pinkGradientStart, elziColors.pinkGradientEnd)
                         )
                     )
                     .clickable {
@@ -407,7 +407,7 @@ private fun StatusRow(
     viewed: Boolean,
     onClick: () -> Unit,
 ) {
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -430,10 +430,10 @@ private fun StatusRow(
                                 width = 2.8.dp,
                                 brush = Brush.sweepGradient(
                                     listOf(
-                                        elzinoColors.storyRingStart,
-                                        elzinoColors.storyRingMid,
-                                        elzinoColors.storyRingEnd,
-                                        elzinoColors.storyRingStart,
+                                        elziColors.storyRingStart,
+                                        elziColors.storyRingMid,
+                                        elziColors.storyRingEnd,
+                                        elziColors.storyRingStart,
                                     )
                                 ),
                                 shape = CircleShape,

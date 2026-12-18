@@ -8,8 +8,8 @@ const fs = require("node:fs");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const ALICE_UID = "alice_elzino_1";
-const BOB_UID = "bob_elzino_2";
+const ALICE_UID = "alice_elzi_1";
+const BOB_UID = "bob_elzi_2";
 const EVE_UID = "eve_intruder_3";
 const SAMPLE_PUBKEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1234567890abcdef1234567890abcdef";
 
@@ -137,7 +137,7 @@ test("Directory: discoverable query succeeds, unfiltered list fails, only owner 
       userId: ALICE_UID,
       displayName: "Elo Zino",
       handle: "elo_zino",
-      statusBio: "Hey there! I am using Elzino.",
+      statusBio: "Hey there! I am using Elzi.",
       avatarColor: 0,
       publicKey: SAMPLE_PUBKEY,
       keyFingerprint: "1234 5678",

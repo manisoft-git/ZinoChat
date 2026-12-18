@@ -64,36 +64,38 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.auth.attemptAutoSignIn
-import com.example.auth.signOutFromElzino
-import com.example.crypto.ElzinoCryptoManager
+import com.example.auth.signOutFromElzi
+import com.example.crypto.ElziCryptoManager
 import com.example.data.ChatListItem
 import com.example.data.DEFAULT_SECRET_PIN
-import com.example.data.ElzinoRepository
+import com.example.data.ElziRepository
 import com.example.data.MediaProcessor
 import com.example.data.NetworkMonitor
+import com.example.data.ScheduledMessageStore
 import com.example.data.UiState
 import com.example.data.VoiceNoteManager
-import com.example.viewmodel.ElzinoViewModel
+import com.example.viewmodel.ElziViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 
-private enum class ElzinoTab { CHATS, UPDATES, CALLS, SETTINGS }
+private enum class ElziTab { CHATS, UPDATES, CALLS, SETTINGS }
 
-fun shareElzinoInvite(context: Context, handle: String?) {
-    val handleLine = if (!handle.isNullOrBlank()) "\nFind me on Elzino as @$handle" else ""
-    val text = "Hey! Join me on Elzino — a cute, fast, private pink messenger from Mani\$oft!$handleLine"
+fun shareElziInvite(context: Context, handle: String?) {
+    val handleLine = if (!handle.isNullOrBlank()) "\nFind me on Elzi as @$handle" else ""
+    val text = "Hey! Join me on Elzi — a cute, fast, private pink messenger from Mani\$oft!$handleLine"
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, "Join me on Elzino")
+        putExtra(Intent.EXTRA_SUBJECT, "Join me on Elzi")
         putExtra(Intent.EXTRA_TEXT, text)
     }
-    context.startActivity(Intent.createChooser(intent, "Invite friends to Elzino"))
+    context.startActivity(Intent.createChooser(intent, "Invite friends to Elzi"))
 }
 
 @Composable
-fun ElzinoRoot() {
+fun ElziRoot() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -134,10 +136,10 @@ fun ElzinoRoot() {
     when {
         user != null -> {
             key(user.uid) {
-                AuthenticatedElzinoShell(
+                AuthenticatedElziShell(
                     currentUserId = user.uid,
                     onSignOut = { preCleanup ->
-                        signOutFromElzino(
+                        signOutFromElzi(
                             credentialManager = credentialManager,
                             scope = scope,
                             beforeSignOut = preCleanup,
@@ -166,12 +168,12 @@ fun ElzinoRoot() {
 }
 
 @Composable
-private fun AuthenticatedElzinoShell(
+private fun AuthenticatedElziShell(
     currentUserId: String,
     onSignOut: (suspend () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
-    val viewModel: ElzinoViewModel = viewModel(
+    val viewModel: ElziViewModel = viewModel(
         key = currentUserId,
         factory = viewModelFactory {
             initializer {
@@ -180,9 +182,9 @@ private fun AuthenticatedElzinoShell(
                 }
                 val databaseId = app.getString(R.string.firestore_database_id)
                 val db = FirebaseFirestore.getInstance(databaseId)
-                ElzinoViewModel(
-                    repository = ElzinoRepository(db),
-                    cryptoManager = ElzinoCryptoManager(app),
+                ElziViewModel(
+                    repository = ElziRepository(db),
+                    cryptoManager = ElziCryptoManager(app),
                     mediaProcessor = MediaProcessor(app),
                     voiceNoteManager = VoiceNoteManager(app),
                     networkMonitor = NetworkMonitor(app),
@@ -211,10 +213,11 @@ private fun AuthenticatedElzinoShell(
     val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
     val recordingSeconds by viewModel.recordingSeconds.collectAsStateWithLifecycle()
     val playingVoiceMessageId by viewModel.playingVoiceMessageId.collectAsStateWithLifecycle()
+    val voicePlaybackSpeed by viewModel.voicePlaybackSpeed.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val identityKeys by viewModel.identityKeys.collectAsStateWithLifecycle()
 
-    var currentTab by remember { mutableStateOf(ElzinoTab.CHATS) }
+    var currentTab by remember { mutableStateOf(ElziTab.CHATS) }
     var showNewChatSheet by remember { mutableStateOf(false) }
     var showStarredDialog by remember { mutableStateOf(false) }
     var showSecretPinGate by remember { mutableStateOf(false) }
@@ -232,6 +235,25 @@ private fun AuthenticatedElzinoShell(
     val allChatsList = (chatsState as? UiState.Success)?.data.orEmpty()
     val stealthMode = userAccount?.stealthMode ?: false
 
+    // Automatic Send-Later dispatcher for Scheduled Messages
+    LaunchedEffect(allChatsList, ownProfile?.userId) {
+        if (ownProfile == null || allChatsList.isEmpty()) return@LaunchedEffect
+        while (true) {
+            val due = ScheduledMessageStore.dueMessages()
+            if (due.isNotEmpty()) {
+                due.forEach { queued ->
+                    val targetChat = allChatsList.firstOrNull { it.thread.id == queued.chatId }
+                    if (targetChat != null) {
+                        ScheduledMessageStore.remove(context, queued.id)
+                        viewModel.sendTextMessage(targetChat, queued.text, null)
+                        viewModel.showBanner("Scheduled message sent")
+                    }
+                }
+            }
+            delay(5_000L)
+        }
+    }
+
     @Composable
     fun RenderChatRoom(openChat: ChatListItem, showBack: Boolean, modifier: Modifier) {
         ChatRoomScreen(
@@ -244,10 +266,16 @@ private fun AuthenticatedElzinoShell(
             isRecordingVoice = isRecordingVoice,
             recordingSeconds = recordingSeconds,
             playingVoiceMessageId = playingVoiceMessageId,
+            voicePlaybackSpeed = voicePlaybackSpeed,
             showBackButton = showBack,
             safetyNumberGroups = viewModel.getSafetyNumber(openChat),
             onBack = { viewModel.selectChat(null) },
             onSendText = { text, reply -> viewModel.sendTextMessage(openChat, text, reply) },
+            onSendPoll = { question, options -> viewModel.sendEncryptedPoll(openChat, question, options) },
+            onSendChecklist = { title, items -> viewModel.sendEncryptedChecklist(openChat, title, items) },
+            onToggleChecklistItem = viewModel::toggleChecklistItem,
+            onSendEvent = { title, dt, loc, note -> viewModel.sendEncryptedEvent(openChat, title, dt, loc, note) },
+            onSendSticker = { sticker -> viewModel.sendSticker(openChat, sticker) },
             onSendPhotoUri = { uri, caption, reply -> viewModel.sendPhotoFromUri(openChat, uri, caption, reply) },
             onSendCameraBitmap = { bmp, caption, reply -> viewModel.sendPhotoFromBitmap(openChat, bmp, caption, reply) },
             onSendDocumentUri = { uri, reply -> viewModel.sendDocumentFromUri(openChat, uri, reply) },
@@ -256,6 +284,7 @@ private fun AuthenticatedElzinoShell(
             onCancelVoiceRecording = viewModel::cancelVoiceRecording,
             onStopAndSendVoiceNote = { reply -> viewModel.stopAndSendVoiceNote(openChat, reply) },
             onToggleVoicePlayback = viewModel::toggleVoiceNotePlayback,
+            onCycleVoiceSpeed = viewModel::cycleVoicePlaybackSpeed,
             onToggleReaction = viewModel::toggleReaction,
             onEditMessage = { msgId, newText -> viewModel.editMessage(openChat, msgId, newText) },
             onForwardMessage = viewModel::forwardMessage,
@@ -297,11 +326,11 @@ private fun AuthenticatedElzinoShell(
                         ) {
                             Spacer(Modifier.height(12.dp))
                             NavigationRailItem(
-                                selected = currentTab == ElzinoTab.CHATS,
-                                onClick = { currentTab = ElzinoTab.CHATS },
+                                selected = currentTab == ElziTab.CHATS,
+                                onClick = { currentTab = ElziTab.CHATS },
                                 icon = {
                                     Icon(
-                                        if (currentTab == ElzinoTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
+                                        if (currentTab == ElziTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
                                         contentDescription = stringResource(R.string.nav_chats)
                                     )
                                 },
@@ -309,11 +338,11 @@ private fun AuthenticatedElzinoShell(
                                 modifier = Modifier.testTag("nav_chats"),
                             )
                             NavigationRailItem(
-                                selected = currentTab == ElzinoTab.UPDATES,
-                                onClick = { currentTab = ElzinoTab.UPDATES },
+                                selected = currentTab == ElziTab.UPDATES,
+                                onClick = { currentTab = ElziTab.UPDATES },
                                 icon = {
                                     Icon(
-                                        if (currentTab == ElzinoTab.UPDATES) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge,
+                                        if (currentTab == ElziTab.UPDATES) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge,
                                         contentDescription = stringResource(R.string.nav_updates)
                                     )
                                 },
@@ -321,11 +350,11 @@ private fun AuthenticatedElzinoShell(
                                 modifier = Modifier.testTag("nav_updates"),
                             )
                             NavigationRailItem(
-                                selected = currentTab == ElzinoTab.CALLS,
-                                onClick = { currentTab = ElzinoTab.CALLS },
+                                selected = currentTab == ElziTab.CALLS,
+                                onClick = { currentTab = ElziTab.CALLS },
                                 icon = {
                                     Icon(
-                                        if (currentTab == ElzinoTab.CALLS) Icons.Filled.Call else Icons.Outlined.Call,
+                                        if (currentTab == ElziTab.CALLS) Icons.Filled.Call else Icons.Outlined.Call,
                                         contentDescription = stringResource(R.string.nav_calls)
                                     )
                                 },
@@ -333,11 +362,11 @@ private fun AuthenticatedElzinoShell(
                                 modifier = Modifier.testTag("nav_calls"),
                             )
                             NavigationRailItem(
-                                selected = currentTab == ElzinoTab.SETTINGS,
-                                onClick = { currentTab = ElzinoTab.SETTINGS },
+                                selected = currentTab == ElziTab.SETTINGS,
+                                onClick = { currentTab = ElziTab.SETTINGS },
                                 icon = {
                                     Icon(
-                                        if (currentTab == ElzinoTab.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
+                                        if (currentTab == ElziTab.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
                                         contentDescription = stringResource(R.string.nav_settings)
                                     )
                                 },
@@ -348,7 +377,7 @@ private fun AuthenticatedElzinoShell(
 
                         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                        if (currentTab == ElzinoTab.SETTINGS) {
+                        if (currentTab == ElziTab.SETTINGS) {
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
@@ -360,7 +389,7 @@ private fun AuthenticatedElzinoShell(
                                     userAccount = userAccount,
                                     starredCount = starredMessages.size,
                                     onOpenStarred = { showStarredDialog = true },
-                                    onInviteFriends = { shareElzinoInvite(context, ownProfile?.handle) },
+                                    onInviteFriends = { shareElziInvite(context, ownProfile?.handle) },
                                     onSaveProfile = viewModel::updateProfile,
                                     onUpdateAccountSettings = viewModel::updateAccountSettings,
                                     onSignOutClick = { onSignOut { viewModel.markOfflineBeforeSignOut() } },
@@ -375,7 +404,7 @@ private fun AuthenticatedElzinoShell(
                             ) {
                                 AnimatedVisibility(visible = !isOnline) { OfflineStatusBanner() }
                                 when (currentTab) {
-                                    ElzinoTab.CHATS -> ChatsListPane(
+                                    ElziTab.CHATS -> ChatsListPane(
                                         chatsState = chatsState,
                                         selectedChatId = selectedChatId,
                                         searchQuery = searchQuery,
@@ -389,7 +418,7 @@ private fun AuthenticatedElzinoShell(
                                         onToggleMute = viewModel::toggleMuteChat,
                                     )
 
-                                    ElzinoTab.UPDATES -> UpdatesScreen(
+                                    ElziTab.UPDATES -> UpdatesScreen(
                                         statusesState = statusesState,
                                         ownProfile = ownProfile,
                                         currentUserId = currentUserId,
@@ -400,14 +429,14 @@ private fun AuthenticatedElzinoShell(
                                         onDeleteStatus = viewModel::deleteStatus,
                                     )
 
-                                    ElzinoTab.CALLS -> CallsScreen(
+                                    ElziTab.CALLS -> CallsScreen(
                                         callsState = callsState,
                                         directoryState = directoryState,
                                         currentUserId = currentUserId,
                                         onStartCall = viewModel::startCall,
                                     )
 
-                                    ElzinoTab.SETTINGS -> Unit
+                                    ElziTab.SETTINGS -> Unit
                                 }
                             }
 
@@ -432,7 +461,7 @@ private fun AuthenticatedElzinoShell(
                                         )
                                         Spacer(Modifier.height(14.dp))
                                         Text(
-                                            text = "Elzino",
+                                            text = "Elzi",
                                             style = MaterialTheme.typography.titleLarge,
                                         )
                                         Spacer(Modifier.height(6.dp))
@@ -470,11 +499,11 @@ private fun AuthenticatedElzinoShell(
                                     containerColor = MaterialTheme.colorScheme.surface,
                                 ) {
                                     NavigationBarItem(
-                                        selected = currentTab == ElzinoTab.CHATS,
-                                        onClick = { currentTab = ElzinoTab.CHATS },
+                                        selected = currentTab == ElziTab.CHATS,
+                                        onClick = { currentTab = ElziTab.CHATS },
                                         icon = {
                                             Icon(
-                                                if (currentTab == ElzinoTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
+                                                if (currentTab == ElziTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
                                                 contentDescription = stringResource(R.string.nav_chats)
                                             )
                                         },
@@ -482,11 +511,11 @@ private fun AuthenticatedElzinoShell(
                                         modifier = Modifier.testTag("nav_chats"),
                                     )
                                     NavigationBarItem(
-                                        selected = currentTab == ElzinoTab.UPDATES,
-                                        onClick = { currentTab = ElzinoTab.UPDATES },
+                                        selected = currentTab == ElziTab.UPDATES,
+                                        onClick = { currentTab = ElziTab.UPDATES },
                                         icon = {
                                             Icon(
-                                                if (currentTab == ElzinoTab.UPDATES) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge,
+                                                if (currentTab == ElziTab.UPDATES) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge,
                                                 contentDescription = stringResource(R.string.nav_updates)
                                             )
                                         },
@@ -494,11 +523,11 @@ private fun AuthenticatedElzinoShell(
                                         modifier = Modifier.testTag("nav_updates"),
                                     )
                                     NavigationBarItem(
-                                        selected = currentTab == ElzinoTab.CALLS,
-                                        onClick = { currentTab = ElzinoTab.CALLS },
+                                        selected = currentTab == ElziTab.CALLS,
+                                        onClick = { currentTab = ElziTab.CALLS },
                                         icon = {
                                             Icon(
-                                                if (currentTab == ElzinoTab.CALLS) Icons.Filled.Call else Icons.Outlined.Call,
+                                                if (currentTab == ElziTab.CALLS) Icons.Filled.Call else Icons.Outlined.Call,
                                                 contentDescription = stringResource(R.string.nav_calls)
                                             )
                                         },
@@ -506,11 +535,11 @@ private fun AuthenticatedElzinoShell(
                                         modifier = Modifier.testTag("nav_calls"),
                                     )
                                     NavigationBarItem(
-                                        selected = currentTab == ElzinoTab.SETTINGS,
-                                        onClick = { currentTab = ElzinoTab.SETTINGS },
+                                        selected = currentTab == ElziTab.SETTINGS,
+                                        onClick = { currentTab = ElziTab.SETTINGS },
                                         icon = {
                                             Icon(
-                                                if (currentTab == ElzinoTab.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
+                                                if (currentTab == ElziTab.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
                                                 contentDescription = stringResource(R.string.nav_settings)
                                             )
                                         },
@@ -530,7 +559,7 @@ private fun AuthenticatedElzinoShell(
                                 OfflineStatusBanner()
                             }
                             when (currentTab) {
-                                ElzinoTab.CHATS -> ChatsListPane(
+                                ElziTab.CHATS -> ChatsListPane(
                                     chatsState = chatsState,
                                     selectedChatId = selectedChatId,
                                     searchQuery = searchQuery,
@@ -544,7 +573,7 @@ private fun AuthenticatedElzinoShell(
                                     onToggleMute = viewModel::toggleMuteChat,
                                 )
 
-                                ElzinoTab.UPDATES -> UpdatesScreen(
+                                ElziTab.UPDATES -> UpdatesScreen(
                                     statusesState = statusesState,
                                     ownProfile = ownProfile,
                                     currentUserId = currentUserId,
@@ -555,19 +584,19 @@ private fun AuthenticatedElzinoShell(
                                     onDeleteStatus = viewModel::deleteStatus,
                                 )
 
-                                ElzinoTab.CALLS -> CallsScreen(
+                                ElziTab.CALLS -> CallsScreen(
                                     callsState = callsState,
                                     directoryState = directoryState,
                                     currentUserId = currentUserId,
                                     onStartCall = viewModel::startCall,
                                 )
 
-                                ElzinoTab.SETTINGS -> SettingsScreen(
+                                ElziTab.SETTINGS -> SettingsScreen(
                                     ownProfile = ownProfile,
                                     userAccount = userAccount,
                                     starredCount = starredMessages.size,
                                     onOpenStarred = { showStarredDialog = true },
-                                    onInviteFriends = { shareElzinoInvite(context, ownProfile?.handle) },
+                                    onInviteFriends = { shareElziInvite(context, ownProfile?.handle) },
                                     onSaveProfile = viewModel::updateProfile,
                                     onUpdateAccountSettings = viewModel::updateAccountSettings,
                                     onSignOutClick = { onSignOut { viewModel.markOfflineBeforeSignOut() } },
@@ -586,13 +615,13 @@ private fun AuthenticatedElzinoShell(
             currentUserId = currentUserId,
             onStartDirectChat = { peer ->
                 viewModel.openDirectChat(peer)
-                currentTab = ElzinoTab.CHATS
+                currentTab = ElziTab.CHATS
             },
             onCreateGroup = { name, color, members ->
                 viewModel.createGroupChat(name, color, members)
-                currentTab = ElzinoTab.CHATS
+                currentTab = ElziTab.CHATS
             },
-            onInviteFriends = { shareElzinoInvite(context, ownProfile?.handle) },
+            onInviteFriends = { shareElziInvite(context, ownProfile?.handle) },
             onDismiss = { showNewChatSheet = false },
         )
     }
@@ -602,7 +631,7 @@ private fun AuthenticatedElzinoShell(
             starredMessages = starredMessages,
             onOpenChat = { chatId ->
                 viewModel.selectChat(chatId)
-                currentTab = ElzinoTab.CHATS
+                currentTab = ElziTab.CHATS
             },
             onUnstar = viewModel::unstarMessage,
             onDismiss = { showStarredDialog = false },

@@ -5,14 +5,15 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.crypto.ElzinoCryptoManager
+import com.example.crypto.ElziCryptoManager
 import com.example.crypto.IdentityKeyBundle
 import com.example.data.CallSession
 import com.example.data.ChatListItem
 import com.example.data.ChatThread
 import com.example.data.DecryptedMessage
 import com.example.data.DirectoryProfile
-import com.example.data.ElzinoRepository
+import com.example.data.ElziMessageFormatter
+import com.example.data.ElziRepository
 import com.example.data.MediaProcessor
 import com.example.data.NetworkMonitor
 import com.example.data.RawCipherRecord
@@ -44,9 +45,9 @@ import javax.crypto.SecretKey
 import kotlin.math.abs
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class ElzinoViewModel(
-    private val repository: ElzinoRepository,
-    private val cryptoManager: ElzinoCryptoManager,
+class ElziViewModel(
+    private val repository: ElziRepository,
+    private val cryptoManager: ElziCryptoManager,
     private val mediaProcessor: MediaProcessor,
     val voiceNoteManager: VoiceNoteManager,
     networkMonitor: NetworkMonitor,
@@ -78,6 +79,11 @@ class ElzinoViewModel(
     val rawCipherRecords: StateFlow<List<RawCipherRecord>> = _rawCipherRecords.asStateFlow()
 
     val playingVoiceMessageId: StateFlow<String?> = voiceNoteManager.playingMessageId
+    val voicePlaybackSpeed: StateFlow<Float> = voiceNoteManager.playbackSpeed
+
+    fun cycleVoicePlaybackSpeed() {
+        voiceNoteManager.cyclePlaybackSpeed()
+    }
 
     private var recordingTimerJob: Job? = null
     private var typingDebounceJob: Job? = null
@@ -387,6 +393,43 @@ class ElzinoViewModel(
         }
     }
 
+    fun sendEncryptedPoll(
+        chatItem: ChatListItem,
+        question: String,
+        options: List<String>,
+    ) {
+        val encoded = ElziMessageFormatter.encodePoll(question, options)
+        sendTextMessage(chatItem, encoded, replyTo = null, forwarded = false)
+    }
+
+    fun sendEncryptedChecklist(
+        chatItem: ChatListItem,
+        title: String,
+        items: List<String>,
+    ) {
+        val encoded = ElziMessageFormatter.encodeChecklist(title, items)
+        sendTextMessage(chatItem, encoded, replyTo = null, forwarded = false)
+    }
+
+    fun sendEncryptedEvent(
+        chatItem: ChatListItem,
+        title: String,
+        dateTime: String,
+        location: String,
+        note: String,
+    ) {
+        val encoded = ElziMessageFormatter.encodeEvent(title, dateTime, location, note)
+        sendTextMessage(chatItem, encoded, replyTo = null, forwarded = false)
+    }
+
+    fun sendSticker(
+        chatItem: ChatListItem,
+        sticker: com.example.data.ElziSticker,
+    ) {
+        val encoded = ElziMessageFormatter.encodeSticker(sticker)
+        sendTextMessage(chatItem, encoded, replyTo = null, forwarded = false)
+    }
+
     fun sendPhotoFromUri(chatItem: ChatListItem, uri: Uri, caption: String, replyTo: ReplyContext? = null) {
         val me = ownProfile.value ?: return
         val keys = _identityKeys.value
@@ -513,6 +556,12 @@ class ElzinoViewModel(
         }
     }
 
+    fun toggleChecklistItem(message: DecryptedMessage, itemIndex: Int) {
+        viewModelScope.launch {
+            repository.toggleChecklistItem(message.chatId, message.id, message.reactions, itemIndex)
+        }
+    }
+
     fun editMessage(chatItem: ChatListItem, messageId: String, newPlaintext: String) {
         val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, _identityKeys.value) ?: return
         viewModelScope.launch {
@@ -571,7 +620,9 @@ class ElzinoViewModel(
                 chatTitle = chatItem.title,
                 senderName = message.senderName,
                 messageType = message.messageType,
-                preview = message.plaintext.ifBlank { message.mediaFileName.ifBlank { message.messageType } },
+                preview = ElziMessageFormatter.formatChatListPreview(
+                    message.plaintext.ifBlank { message.mediaFileName.ifBlank { message.messageType } }
+                ),
             ).onSuccess { _statusBanner.value = "Message starred" }
         }
     }
@@ -788,7 +839,7 @@ class ElzinoViewModel(
                     cryptoManager.decryptText(thread.lastCiphertext, thread.lastIv, key)
                 }
                 when {
-                    plain != null -> plain
+                    plain != null -> ElziMessageFormatter.formatChatListPreview(plain)
                     thread.lastMessageType == "image" -> "Photo"
                     thread.lastMessageType == "audio" -> "Voice message"
                     thread.lastMessageType == "file" -> "Document"
@@ -836,7 +887,7 @@ class ElzinoViewModel(
     }
 
     private companion object {
-        const val TAG = "ElzinoVM"
+        const val TAG = "ElziVM"
         const val STOP_TIMEOUT_MILLIS = 5000L
     }
 }

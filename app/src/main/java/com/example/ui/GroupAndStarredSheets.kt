@@ -62,7 +62,7 @@ import com.example.data.DirectoryProfile
 import com.example.data.StarredMessage
 import com.example.data.UiState
 import com.example.ui.theme.AvatarPalette
-import com.example.ui.theme.LocalElzinoColors
+import com.example.ui.theme.LocalElziColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -188,7 +188,7 @@ fun NewChatAndGroupSheet(
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
-                            text = "Share Elzino with your friends—once they sign in with Google, they appear here automatically.",
+                            text = "Share Elzi with your friends—once they sign in with Google, they appear here automatically.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -306,7 +306,7 @@ fun NewChatAndGroupSheet(
                 ) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Invite friends to Elzino")
+                    Text("Invite friends to Elzi")
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -321,11 +321,11 @@ fun StarredMessagesDialog(
     onUnstar: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val elzinoColors = LocalElzinoColors.current
+    val elziColors = LocalElziColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
-            Icon(Icons.Filled.Star, contentDescription = null, tint = elzinoColors.goldBadge)
+            Icon(Icons.Filled.Star, contentDescription = null, tint = elziColors.goldBadge)
         },
         title = { Text("Starred Messages") },
         text = {
