@@ -1406,6 +1406,8 @@ fun ManisoftPlatformControlsTab(
     var bannerSeverity by remember(config.bannerSeverity) { mutableStateOf(config.bannerSeverity) }
     var allowStories by remember(config.allowStories) { mutableStateOf(config.allowStories) }
     var allowCalls by remember(config.allowCalls) { mutableStateOf(config.allowCalls) }
+    var allowVideoCalls by remember(config.allowVideoCalls) { mutableStateOf(config.allowVideoCalls) }
+    var maxCallMinutes by remember(config.maxCallMinutes) { mutableStateOf(config.maxCallMinutes) }
     var allowBurnMessages by remember(config.allowBurnMessages) { mutableStateOf(config.allowBurnMessages) }
     var allowBroadcasts by remember(config.allowBroadcasts) { mutableStateOf(config.allowBroadcasts) }
     var maintenanceMode by remember(config.maintenanceMode) { mutableStateOf(config.maintenanceMode) }
@@ -1416,6 +1418,8 @@ fun ManisoftPlatformControlsTab(
         nextSeverity: String = bannerSeverity,
         nextStories: Boolean = allowStories,
         nextCalls: Boolean = allowCalls,
+        nextVideoCalls: Boolean = allowVideoCalls,
+        nextMaxCallMinutes: Long = maxCallMinutes,
         nextBurn: Boolean = allowBurnMessages,
         nextBroadcasts: Boolean = allowBroadcasts,
         nextMaintenance: Boolean = maintenanceMode,
@@ -1427,6 +1431,8 @@ fun ManisoftPlatformControlsTab(
                 bannerSeverity = nextSeverity,
                 allowStories = nextStories,
                 allowCalls = nextCalls,
+                allowVideoCalls = nextVideoCalls,
+                maxCallMinutes = nextMaxCallMinutes,
                 allowBurnMessages = nextBurn,
                 allowBroadcasts = nextBroadcasts,
                 maintenanceMode = nextMaintenance,
@@ -1477,6 +1483,8 @@ fun ManisoftPlatformControlsTab(
                                 bannerSeverity = "info"
                                 allowStories = true
                                 allowCalls = true
+                                allowVideoCalls = true
+                                maxCallMinutes = 0L
                                 allowBurnMessages = true
                                 allowBroadcasts = true
                                 maintenanceMode = false
@@ -1486,6 +1494,8 @@ fun ManisoftPlatformControlsTab(
                                     nextSeverity = "info",
                                     nextStories = true,
                                     nextCalls = true,
+                                    nextVideoCalls = true,
+                                    nextMaxCallMinutes = 0L,
                                     nextBurn = true,
                                     nextBroadcasts = true,
                                     nextMaintenance = false,
@@ -1773,7 +1783,7 @@ fun ManisoftPlatformControlsTab(
                     )
                     AdminFeatureToggleRow(
                         title = "Voice & Video Calls",
-                        subtitle = "Allow starting new real-time voice and video calls",
+                        subtitle = "Allow starting new real-time E2EE calls",
                         checked = allowCalls,
                         enabled = isOwnerAdmin,
                         onCheckedChange = {
@@ -1781,6 +1791,54 @@ fun ManisoftPlatformControlsTab(
                             pushConfig(nextCalls = it)
                         },
                     )
+                    AdminFeatureToggleRow(
+                        title = "E2EE Video Calling",
+                        subtitle = "Allow live CameraX video streaming & mid-call video upgrades",
+                        checked = allowVideoCalls,
+                        enabled = isOwnerAdmin && allowCalls,
+                        onCheckedChange = {
+                            allowVideoCalls = it
+                            pushConfig(nextVideoCalls = it)
+                        },
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Max Call Duration Safety Cap",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ManisoftBluePalette.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Automatically end non-admin calls after the selected cap (Off = unlimited).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(0L to "Off", 15L to "15m", 30L to "30m", 60L to "60m").forEach { (mins, label) ->
+                                FilterChip(
+                                    selected = maxCallMinutes == mins,
+                                    enabled = isOwnerAdmin,
+                                    onClick = {
+                                        maxCallMinutes = mins
+                                        pushConfig(nextMaxCallMinutes = mins)
+                                    },
+                                    label = { Text(label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = if (mins == 0L) ManisoftBluePalette.RoyalBlue else ManisoftBluePalette.WarningAmber,
+                                        selectedLabelColor = if (mins == 0L) Color.White else Color.Black,
+                                        containerColor = ManisoftBluePalette.ElevatedNavy,
+                                        labelColor = ManisoftBluePalette.TextSecondary,
+                                    ),
+                                    modifier = Modifier.testTag("admin_max_call_min_$mins"),
+                                )
+                            }
+                        }
+                    }
                     AdminFeatureToggleRow(
                         title = "Multi-Chat Broadcasts",
                         subtitle = "Allow users to broadcast messages to multiple chats",

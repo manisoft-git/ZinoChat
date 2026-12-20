@@ -192,6 +192,42 @@ data class CallSession(
     val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
 }
 
+@Keep
+@IgnoreExtraProperties
+data class CallMediaPacket(
+    @DocumentId val id: String = "",
+    val callId: String = "",
+    val senderUid: String = "",
+    val participantUids: List<String> = emptyList(),
+    val mediaKind: String = "audio", // "audio", "video", "state"
+    val seq: Long = 0L,
+    val ciphertext: String = "",
+    val iv: String = "",
+    val audioLevel: Double? = null,
+    val muted: Boolean? = null,
+    val cameraOn: Boolean? = null,
+    val reaction: String? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val updatedAtMs: Long get() = updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+}
+
+data class CallLiveState(
+    val isMuted: Boolean = false,
+    val isSpeakerOn: Boolean = false,
+    val isCameraOn: Boolean = false,
+    val isFrontCamera: Boolean = true,
+    val isMinimized: Boolean = false,
+    val elapsedSec: Int = 0,
+    val peerMuted: Boolean = false,
+    val peerCameraOn: Boolean = false,
+    val latestReaction: String? = null,
+    val latestReactionId: Long = 0L,
+    val txPackets: Int = 0,
+    val rxPackets: Int = 0,
+    val safetyCode: String = "",
+)
+
 data class ReplyContext(
     val messageId: String,
     val senderName: String,
@@ -286,6 +322,8 @@ data class PlatformConfig(
     val bannerSeverity: String = "info", // "info" or "alert"
     val allowStories: Boolean = true,
     val allowCalls: Boolean = true,
+    val allowVideoCalls: Boolean = true,
+    val maxCallMinutes: Long = 0L,
     val allowBurnMessages: Boolean = true,
     val allowBroadcasts: Boolean = true,
     val maintenanceMode: Boolean = false,

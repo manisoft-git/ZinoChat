@@ -332,7 +332,7 @@ test("Statuses & Calls: discoverable statuses and terminal-locked calls enforce 
   await assertSucceeds(bobDb.collection("calls").where("participantUids", "array-contains", BOB_UID).get());
   await assertFails(eveDb.collection("calls").doc("call_1").get());
 
-  // Bob accepts -> connected -> ends
+  // Bob accepts -> connected -> upgrades voice to video -> exchanges E2EE media packets -> ends
   await assertSucceeds(
     bobDb.collection("calls").doc("call_1").update({
       status: "connected",
@@ -342,17 +342,86 @@ test("Statuses & Calls: discoverable statuses and terminal-locked calls enforce 
   );
   await assertSucceeds(
     aliceDb.collection("calls").doc("call_1").update({
+      callType: "video",
+      updatedAt: pastDate(900),
+    })
+  );
+  // Participants can exchange E2EE call media packets; intruder AND even admin cannot read encrypted call media
+  await assertSucceeds(
+    aliceDb.collection("calls").doc("call_1").collection("media").doc(`${ALICE_UID}_a0`).set({
+      callId: "call_1",
+      senderUid: ALICE_UID,
+      participantUids: [ALICE_UID, BOB_UID],
+      mediaKind: "audio",
+      seq: 1,
+      ciphertext: "YWJjZGVmMTIzNDU2",
+      iv: "MTIzNDU2Nzg5MDEy",
+      audioLevel: 0.42,
+      updatedAt: pastDate(800),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("calls").doc("call_1").collection("media").where("participantUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(
+    eveDb.collection("calls").doc("call_1").collection("media").doc(`${ALICE_UID}_a0`).get()
+  );
+  const adminCallDb = testEnv.authenticatedContext("manisoft_owner_uid", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  // Admin can list/observe call metadata for Call Ops, but CANNOT read encrypted /media packets
+  await assertSucceeds(adminCallDb.collection("calls").get());
+  await assertFails(adminCallDb.collection("calls").doc("call_1").collection("media").doc(`${ALICE_UID}_a0`).get());
+
+  await assertSucceeds(
+    aliceDb.collection("calls").doc("call_1").update({
       status: "ended",
       durationSec: 42,
       updatedAt: pastDate(500),
     })
   );
-  // Terminal state lock: once ended, no further updates permitted
+  // Terminal state lock: once ended, no further updates or media writes permitted
   await assertFails(
     bobDb.collection("calls").doc("call_1").update({
       status: "connected",
       durationSec: 100,
       updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("calls").doc("call_1").collection("media").doc(`${ALICE_UID}_a1`).set({
+      callId: "call_1",
+      senderUid: ALICE_UID,
+      participantUids: [ALICE_UID, BOB_UID],
+      mediaKind: "audio",
+      seq: 2,
+      ciphertext: "YWJjZGVmMTIzNDU2",
+      iv: "MTIzNDU2Nzg5MDEy",
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Admin can force-terminate an active call for moderation
+  await assertSucceeds(
+    aliceDb.collection("calls").doc("call_2").set({
+      participantUids: [ALICE_UID, BOB_UID],
+      callerUid: ALICE_UID,
+      calleeUid: BOB_UID,
+      callerName: "Elo Zino",
+      calleeName: "Bob",
+      callType: "video",
+      status: "ringing",
+      durationSec: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    adminCallDb.collection("calls").doc("call_2").update({
+      status: "ended",
+      durationSec: 0,
+      updatedAt: pastDate(200),
     })
   );
 });
@@ -568,6 +637,8 @@ test("PlatformConfig: all signed-in users can read global config, ONLY verified 
       bannerSeverity: "info",
       allowStories: true,
       allowCalls: true,
+      allowVideoCalls: true,
+      maxCallMinutes: 30,
       allowBurnMessages: true,
       allowBroadcasts: true,
       maintenanceMode: false,

@@ -391,6 +391,17 @@ fun ChatRoomScreen(
         }
     }
 
+    // Runtime permission flow for CAMERA (Camera Snapshot now that CAMERA is declared in manifest for Video Calls)
+    val cameraSnapPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            cameraSnapLauncher.launch(null)
+        } else {
+            onShowMessage("Camera permission is required to take a camera snapshot.")
+        }
+    }
+
     val messagesList = (messagesState as? UiState.Success)?.data.orEmpty()
     val repliesByParentId = remember(messagesList) {
         messagesList
@@ -1750,7 +1761,15 @@ fun ChatRoomScreen(
                                     leadingIcon = { Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                     onClick = {
                                         showAttachMenu = false
-                                        cameraSnapLauncher.launch(null)
+                                        val granted = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.CAMERA,
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) {
+                                            cameraSnapLauncher.launch(null)
+                                        } else {
+                                            cameraSnapPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        }
                                     },
                                 )
                                 DropdownMenuItem(

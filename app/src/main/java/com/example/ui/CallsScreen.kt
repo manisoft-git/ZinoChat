@@ -15,27 +15,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.VideocamOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,9 +35,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,14 +49,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.data.CallSession
 import com.example.data.DirectoryProfile
 import com.example.data.UiState
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.LocalElziColors
-import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,6 +75,7 @@ fun CallsScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     text = "Calls",
@@ -95,6 +83,29 @@ fun CallsScreen(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "E2EE HD",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
             }
 
             when (callsState) {
@@ -129,7 +140,7 @@ fun CallsScreen(
                                 Text("No recent calls", style = MaterialTheme.typography.titleMedium)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Tap the call button below to place a voice or video call to any Elzi contact.",
+                                    text = "Tap the call button below to place an end-to-end encrypted voice or video call.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -191,10 +202,23 @@ fun CallsScreen(
                                                 )
                                             }
                                         }
-                                        IconButton(onClick = { onStartCall(peerUid, peerName, call.callType) }) {
+                                        IconButton(
+                                            onClick = { onStartCall(peerUid, peerName, "voice") },
+                                            modifier = Modifier.testTag("redial_voice_${call.id}"),
+                                        ) {
                                             Icon(
-                                                imageVector = if (call.callType == "video") Icons.Filled.Videocam else Icons.Filled.Call,
-                                                contentDescription = "Call back",
+                                                imageVector = Icons.Filled.Call,
+                                                contentDescription = "Voice call $peerName",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onStartCall(peerUid, peerName, "video") },
+                                            modifier = Modifier.testTag("redial_video_${call.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Videocam,
+                                                contentDescription = "Video call $peerName",
                                                 tint = MaterialTheme.colorScheme.primary,
                                             )
                                         }
@@ -272,16 +296,22 @@ fun CallsScreen(
                                     Text(peer.displayName, style = MaterialTheme.typography.titleMedium)
                                     Text("@${peer.handle}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                IconButton(onClick = {
-                                    showNewCallSheet = false
-                                    onStartCall(peer.userId, peer.displayName, "voice")
-                                }) {
+                                IconButton(
+                                    onClick = {
+                                        showNewCallSheet = false
+                                        onStartCall(peer.userId, peer.displayName, "voice")
+                                    },
+                                    modifier = Modifier.testTag("start_voice_call_${peer.userId}"),
+                                ) {
                                     Icon(Icons.Filled.Call, contentDescription = "Voice call", tint = MaterialTheme.colorScheme.primary)
                                 }
-                                IconButton(onClick = {
-                                    showNewCallSheet = false
-                                    onStartCall(peer.userId, peer.displayName, "video")
-                                }) {
+                                IconButton(
+                                    onClick = {
+                                        showNewCallSheet = false
+                                        onStartCall(peer.userId, peer.displayName, "video")
+                                    },
+                                    modifier = Modifier.testTag("start_video_call_${peer.userId}"),
+                                ) {
                                     Icon(Icons.Filled.Videocam, contentDescription = "Video call", tint = MaterialTheme.colorScheme.primary)
                                 }
                             }
@@ -289,209 +319,6 @@ fun CallsScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-            }
-        }
-    }
-}
-
-@Composable
-fun ActiveCallOverlay(
-    call: CallSession,
-    currentUserId: String,
-    onAccept: () -> Unit,
-    onDecline: () -> Unit,
-    onEnd: (durationSec: Int, wasConnected: Boolean) -> Unit,
-) {
-    val elziColors = LocalElziColors.current
-    val isIncoming = call.calleeUid == currentUserId
-    val peerName = if (isIncoming) call.callerName else call.calleeName
-    val peerUid = if (isIncoming) call.callerUid else call.calleeUid
-
-    var isMuted by remember { mutableStateOf(false) }
-    var isSpeaker by remember { mutableStateOf(call.callType == "video") }
-    var isVideoEnabled by remember { mutableStateOf(call.callType == "video") }
-    var elapsedSec by remember(call.id) { mutableIntStateOf(0) }
-
-    LaunchedEffect(call.id, call.status) {
-        if (call.status == "connected") {
-            while (true) {
-                delay(1000L)
-                elapsedSec += 1
-            }
-        }
-    }
-
-    Dialog(
-        onDismissRequest = { /* Call must be declined or ended explicitly */ },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFF3A0B24), Color(0xFF1D0716), Color(0xFF2B0A22))
-                    )
-                )
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.72f),
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "End-to-end encrypted",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.72f),
-                        )
-                    }
-                    Spacer(Modifier.height(32.dp))
-                    // Luminous concentric rose-pink aura halo
-                    Box(contentAlignment = Alignment.Center) {
-                        Box(
-                            modifier = Modifier
-                                .size(172.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFFF5BA3).copy(alpha = 0.12f))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(142.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFFF5BA3).copy(alpha = 0.22f))
-                        )
-                        MonogramAvatar(
-                            name = peerName,
-                            colorIndex = abs(peerUid.hashCode()) % 8,
-                            size = 112.dp,
-                        )
-                    }
-                    Spacer(Modifier.height(20.dp))
-                    Text(
-                        text = peerName,
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = Color.White,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = when {
-                            call.status == "connected" -> "Connected • ${formatDuration(elapsedSec)}"
-                            isIncoming -> "Incoming Elzi ${call.callType} call…"
-                            else -> "Ringing…"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-
-                // Bottom Call Controls
-                if (isIncoming && call.status == "ringing") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Surface(
-                                modifier = Modifier
-                                    .size(68.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onDecline),
-                                shape = CircleShape,
-                                color = ErrorRed,
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.CallEnd, contentDescription = "Decline call", tint = Color.White, modifier = Modifier.size(30.dp))
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Text("Decline", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Surface(
-                                modifier = Modifier
-                                    .size(68.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onAccept),
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary,
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        if (call.callType == "video") Icons.Filled.Videocam else Icons.Filled.Call,
-                                        contentDescription = "Accept call",
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(30.dp),
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Text("Accept", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = Color.White.copy(alpha = 0.08f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(onClick = { isMuted = !isMuted }) {
-                                Icon(
-                                    imageVector = if (isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                                    contentDescription = "Toggle mute",
-                                    tint = if (isMuted) ErrorRed else Color.White,
-                                )
-                            }
-                            IconButton(onClick = { isSpeaker = !isSpeaker }) {
-                                Icon(
-                                    imageVector = Icons.Filled.VolumeUp,
-                                    contentDescription = "Toggle speaker",
-                                    tint = if (isSpeaker) MaterialTheme.colorScheme.primary else Color.White,
-                                )
-                            }
-                            if (call.callType == "video") {
-                                IconButton(onClick = { isVideoEnabled = !isVideoEnabled }) {
-                                    Icon(
-                                        imageVector = if (isVideoEnabled) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
-                                        contentDescription = "Toggle camera",
-                                        tint = if (!isVideoEnabled) ErrorRed else Color.White,
-                                    )
-                                }
-                            }
-                            Surface(
-                                modifier = Modifier
-                                    .size(60.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onEnd(elapsedSec, call.status == "connected") },
-                                shape = CircleShape,
-                                color = ErrorRed,
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.CallEnd, contentDescription = "End call", tint = Color.White, modifier = Modifier.size(28.dp))
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
     }

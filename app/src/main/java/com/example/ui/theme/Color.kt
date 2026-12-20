@@ -48,6 +48,7 @@ val IncomingBubbleLight = Color(0xFFFFFFFF)
 val ErrorRed = Color(0xFFFF5C77)
 val ErrorContainerDark = Color(0xFF521222)
 val OfflineAmber = Color(0xFFF59E0B)
+val CallLiveGreen = Color(0xFF22C55E)
 
 // Curated Feminine Avatar Monogram Palette (8 vibrant chic shades)
 val AvatarPalette = listOf(

@@ -82,6 +82,7 @@ import com.example.data.AppLifecycleGateState
 import com.example.data.ChatListItem
 import com.example.data.ChatReadCursorStore
 import com.example.data.DEFAULT_SECRET_PIN
+import com.example.data.ElziCallAudioEngine
 import com.example.data.ElziNotificationManager
 import com.example.data.ElziRepository
 import com.example.data.MediaProcessor
@@ -203,6 +204,7 @@ private fun AuthenticatedElziShell(
                     cryptoManager = ElziCryptoManager(app),
                     mediaProcessor = MediaProcessor(app),
                     voiceNoteManager = VoiceNoteManager(app),
+                    callAudioEngine = ElziCallAudioEngine(app),
                     networkMonitor = NetworkMonitor(app),
                     notificationManager = ElziNotificationManager(app),
                     currentUserId = currentUserId,
@@ -215,10 +217,16 @@ private fun AuthenticatedElziShell(
     val directoryState by viewModel.directoryState.collectAsStateWithLifecycle()
     val adminUsers by viewModel.adminDirectoryUsers.collectAsStateWithLifecycle()
     val adminGroups by viewModel.adminGroups.collectAsStateWithLifecycle()
+    val adminAllCalls by viewModel.adminAllCalls.collectAsStateWithLifecycle()
     val userReports by viewModel.userReports.collectAsStateWithLifecycle()
     val statusesState by viewModel.statusesState.collectAsStateWithLifecycle()
     val callsState by viewModel.callsState.collectAsStateWithLifecycle()
     val activeCallSession by viewModel.activeCallSession.collectAsStateWithLifecycle()
+    val callLiveState by viewModel.callLiveState.collectAsStateWithLifecycle()
+    val remoteCallVideoBitmap by viewModel.remoteCallVideoBitmap.collectAsStateWithLifecycle()
+    val localCallAudioLevel by viewModel.localCallAudioLevel.collectAsStateWithLifecycle()
+    val remoteCallAudioLevel by viewModel.remoteCallAudioLevel.collectAsStateWithLifecycle()
+    val callMicHardwareActive by viewModel.callMicHardwareActive.collectAsStateWithLifecycle()
     val starredMessages by viewModel.starredMessages.collectAsStateWithLifecycle()
     val rawCipherRecords by viewModel.rawCipherRecords.collectAsStateWithLifecycle()
     val vaultStats by viewModel.vaultStats.collectAsStateWithLifecycle()
@@ -839,6 +847,22 @@ private fun AuthenticatedElziShell(
                     }
                 }
             }
+
+            // Floating minimized call bar so users can chat while staying live on an E2EE voice/video call
+            val minimizedCall = activeCallSession
+            if (minimizedCall != null && callLiveState.isMinimized) {
+                MinimizedCallFloatingBar(
+                    call = minimizedCall,
+                    currentUserId = currentUserId,
+                    callLiveState = callLiveState,
+                    onExpand = { viewModel.setCallMinimized(false) },
+                    onToggleMute = viewModel::toggleCallMute,
+                    onEnd = { durationSec, wasConnected ->
+                        viewModel.endCall(minimizedCall.id, durationSec, wasConnected)
+                    },
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            }
         }
         }
     }
@@ -894,6 +918,7 @@ private fun AuthenticatedElziShell(
             vaultStats = vaultStats,
             allUsers = adminUsers,
             adminGroups = adminGroups,
+            adminCalls = adminAllCalls,
             userReports = userReports,
             activeStatuses = activeStatusesList,
             rawCipherRecords = rawCipherRecords,
@@ -907,6 +932,7 @@ private fun AuthenticatedElziShell(
             onSetGroupSlowMode = viewModel::adminSetGroupSlowMode,
             onRemoveGroupMember = viewModel::adminRemoveGroupMember,
             onDissolveGroup = viewModel::adminDissolveGroup,
+            onForceEndCall = viewModel::adminForceEndCall,
             onSendOfficialMessage = viewModel::adminSendOfficialMessage,
             onBroadcastOfficialMessage = viewModel::adminBroadcastOfficialMessage,
             onPostOfficialStatus = viewModel::adminPostOfficialStatus,
@@ -921,15 +947,30 @@ private fun AuthenticatedElziShell(
     }
 
     val callSession = activeCallSession
-    if (callSession != null) {
+    if (callSession != null && !callLiveState.isMinimized) {
         ActiveCallOverlay(
             call = callSession,
             currentUserId = currentUserId,
+            callLiveState = callLiveState,
+            localAudioLevel = localCallAudioLevel,
+            remoteAudioLevel = remoteCallAudioLevel,
+            micHardwareActive = callMicHardwareActive,
+            remoteVideoBitmap = remoteCallVideoBitmap,
+            dataSaverEnabled = userAccount?.dataSaverEnabled ?: false,
             onAccept = { viewModel.acceptCall(callSession.id) },
             onDecline = { viewModel.declineCall(callSession.id) },
             onEnd = { durationSec, wasConnected ->
                 viewModel.endCall(callSession.id, durationSec, wasConnected)
             },
+            onToggleMute = viewModel::toggleCallMute,
+            onToggleSpeaker = viewModel::toggleCallSpeaker,
+            onToggleCamera = viewModel::toggleCallCamera,
+            onFlipCamera = viewModel::flipCallCamera,
+            onUpgradeToVideo = viewModel::upgradeActiveCallToVideo,
+            onMinimize = { viewModel.setCallMinimized(true) },
+            onSendReaction = viewModel::sendCallReaction,
+            onMicPermissionGranted = viewModel::onCallMicPermissionGranted,
+            onLocalVideoFrameCaptured = viewModel::onLocalVideoFrameCaptured,
         )
     }
 }

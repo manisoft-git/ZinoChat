@@ -240,6 +240,36 @@ class ElziRepository(
         )
     }
 
+    fun observeAllCallsForAdmin(uid: String, isAdmin: Boolean): Flow<List<CallSession>> {
+        if (!isAdmin) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return flow {
+            val path = "calls"
+            emitAll(
+                db.collection("calls")
+                    .snapshots()
+                    .map { snap ->
+                        snap.toObjects(CallSession::class.java, ServerTimestampBehavior.ESTIMATE)
+                            .sortedByDescending { it.createdAtMs }
+                            .take(100)
+                    }
+                    .logFirestoreErrors(uid, OperationType.LIST, path)
+            )
+        }
+    }
+
+    fun observeCallMedia(callId: String, uid: String): Flow<List<CallMediaPacket>> = flow {
+        val path = "calls/$callId/media"
+        emitAll(
+            db.collection("calls").document(callId).collection("media")
+                .whereArrayContains("participantUids", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(CallMediaPacket::class.java, ServerTimestampBehavior.ESTIMATE)
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
     fun observeAdminAuditLogs(uid: String, isAdmin: Boolean): Flow<List<AdminAuditEvent>> {
         if (!isAdmin) return kotlinx.coroutines.flow.flowOf(emptyList())
         return flow {
@@ -1438,7 +1468,7 @@ class ElziRepository(
         }
     }
 
-    // --- VOICE & VIDEO CALLS ---
+    // --- VOICE & VIDEO CALLS + E2EE REAL-TIME MEDIA RELAY ---
 
     suspend fun startCall(
         callerName: String,
@@ -1449,6 +1479,7 @@ class ElziRepository(
         var path = "calls"
         return try {
             val uid = requireUserId()
+            require(calleeUid.isNotBlank() && calleeUid != uid) { "Select another Elzi user to place a call." }
             val id = "call_${UUID.randomUUID().toString().replace("-", "").take(14)}"
             path = "calls/$id"
             db.collection("calls").document(id).set(
@@ -1482,6 +1513,92 @@ class ElziRepository(
             db.collection("calls").document(callId).update(
                 mapOf(
                     "status" to safeStatus,
+                    "durationSec" to durationSec.coerceIn(0, 86_400).toLong(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upgradeCallToVideo(callId: String): Result<Unit> {
+        val path = "calls/$callId"
+        return try {
+            requireUserId()
+            db.collection("calls").document(callId).update(
+                mapOf(
+                    "callType" to "video",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun publishCallMediaPacket(
+        callId: String,
+        slotId: String,
+        participantUids: List<String>,
+        mediaKind: String,
+        seq: Long,
+        ciphertext: String,
+        iv: String,
+        audioLevel: Double? = null,
+        muted: Boolean? = null,
+        cameraOn: Boolean? = null,
+        reaction: String? = null,
+    ): Result<Unit> {
+        val path = "calls/$callId/media/$slotId"
+        return try {
+            val uid = requireUserId()
+            if (ciphertext.length > 120_000 || iv.length > 128) {
+                return Result.failure(IllegalArgumentException("Call media packet too large"))
+            }
+            val payload = mutableMapOf<String, Any>(
+                "callId" to callId,
+                "senderUid" to uid,
+                "participantUids" to participantUids.take(2),
+                "mediaKind" to mediaKind,
+                "seq" to seq.coerceIn(0L, 1_000_000_000L),
+                "ciphertext" to ciphertext,
+                "iv" to iv,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (audioLevel != null) payload["audioLevel"] = audioLevel.coerceIn(0.0, 1.0)
+            if (muted != null) payload["muted"] = muted
+            if (cameraOn != null) payload["cameraOn"] = cameraOn
+            if (!reaction.isNullOrBlank()) payload["reaction"] = reaction.take(16)
+            db.collection("calls").document(callId)
+                .collection("media").document(slotId)
+                .set(payload)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Silently ignore post-hangup race writes without spamming error logs
+            Log.d("ElziRepository", "Call media packet skipped ($slotId): ${e.localizedMessage}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminForceEndCall(callId: String, durationSec: Int = 0): Result<Unit> {
+        val path = "calls/$callId"
+        return try {
+            requireUserId()
+            db.collection("calls").document(callId).update(
+                mapOf(
+                    "status" to "ended",
                     "durationSec" to durationSec.coerceIn(0, 86_400).toLong(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
@@ -1870,6 +1987,7 @@ class ElziRepository(
             requireUserId()
             val safeSeverity = if (config.bannerSeverity == "alert") "alert" else "info"
             val safeSlowMode = if (config.slowModeSeconds in listOf(0L, 5L, 15L, 30L, 60L)) config.slowModeSeconds else 0L
+            val safeMaxCallMin = if (config.maxCallMinutes in listOf(0L, 15L, 30L, 60L)) config.maxCallMinutes else 0L
             val safeLatestVer = config.latestVersionCode.coerceIn(1L, 999_999L)
             val safeMinVer = config.minRequiredVersionCode.coerceIn(1L, 999_999L)
             val rawUrl = config.updateUrl.trim().take(300)
@@ -1880,6 +1998,8 @@ class ElziRepository(
                     "bannerSeverity" to safeSeverity,
                     "allowStories" to config.allowStories,
                     "allowCalls" to config.allowCalls,
+                    "allowVideoCalls" to config.allowVideoCalls,
+                    "maxCallMinutes" to safeMaxCallMin,
                     "allowBurnMessages" to config.allowBurnMessages,
                     "allowBroadcasts" to config.allowBroadcasts,
                     "maintenanceMode" to config.maintenanceMode,

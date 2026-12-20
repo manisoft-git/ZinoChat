@@ -1,0 +1,351 @@
+package com.example.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.CallSession
+
+/**
+ * Mani$oft Executive Command Center — Live Call Ops Tab.
+ * Oversees real-time call session metadata and emergency call termination while preserving
+ * strict zero-knowledge E2EE on call audio and video streams.
+ */
+@Composable
+fun ManisoftCallsTab(
+    calls: List<CallSession>,
+    isOwnerAdmin: Boolean,
+    onForceEndCall: (CallSession) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var filter by remember { mutableStateOf("all") } // all, active, video, voice
+
+    val activeCalls = remember(calls) { calls.filter { it.status == "ringing" || it.status == "connected" } }
+    val videoCount = remember(calls) { calls.count { it.callType == "video" } }
+    val voiceCount = remember(calls) { calls.count { it.callType != "video" } }
+
+    val filteredCalls = remember(calls, filter) {
+        when (filter) {
+            "active" -> calls.filter { it.status == "ringing" || it.status == "connected" }
+            "video" -> calls.filter { it.callType == "video" }
+            "voice" -> calls.filter { it.callType != "video" }
+            else -> calls
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Zero-Knowledge E2EE Privacy Shield Notice
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = ManisoftBluePalette.BadgeBg,
+                border = BorderStroke(1.dp, ManisoftBluePalette.SkyCyan.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = ManisoftBluePalette.SkyCyan,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Zero-Knowledge Call Ops",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ManisoftBluePalette.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Session telemetry & emergency termination only. Audio & video frames remain AES-256-GCM E2EE between participants.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Live Call KPI Tiles
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CallOpsMetricCard(
+                    label = "Active Now",
+                    value = activeCalls.size.toString(),
+                    accent = if (activeCalls.isNotEmpty()) ManisoftBluePalette.OnlineGreen else ManisoftBluePalette.SkyCyan,
+                    modifier = Modifier.weight(1f),
+                )
+                CallOpsMetricCard(
+                    label = "Total",
+                    value = calls.size.toString(),
+                    accent = ManisoftBluePalette.ElectricBlue,
+                    modifier = Modifier.weight(1f),
+                )
+                CallOpsMetricCard(
+                    label = "Video",
+                    value = videoCount.toString(),
+                    accent = ManisoftBluePalette.SkyCyan,
+                    modifier = Modifier.weight(1f),
+                )
+                CallOpsMetricCard(
+                    label = "Voice",
+                    value = voiceCount.toString(),
+                    accent = ManisoftBluePalette.WarningAmber,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        // Filter Chips
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    "all" to "All (${calls.size})",
+                    "active" to "Live (${activeCalls.size})",
+                    "video" to "Video ($videoCount)",
+                    "voice" to "Voice ($voiceCount)",
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = filter == key,
+                        onClick = { filter = key },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ManisoftBluePalette.RoyalBlue,
+                            selectedLabelColor = Color.White,
+                            containerColor = ManisoftBluePalette.CardNavy,
+                            labelColor = ManisoftBluePalette.TextSecondary,
+                        ),
+                        modifier = Modifier.testTag("admin_calls_filter_$key"),
+                    )
+                }
+            }
+        }
+
+        if (filteredCalls.isEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = ManisoftBluePalette.CardNavy,
+                    border = BorderStroke(1.dp, ManisoftBluePalette.BorderBlue),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Call,
+                            contentDescription = null,
+                            tint = ManisoftBluePalette.SkyCyan.copy(alpha = 0.65f),
+                            modifier = Modifier.size(36.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "No matching call sessions",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ManisoftBluePalette.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Real-time voice and video calls will appear here as users connect.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                    }
+                }
+            }
+        } else {
+            items(filteredCalls, key = { it.id }) { call ->
+                val isLive = call.status == "ringing" || call.status == "connected"
+                val statusColor = when (call.status) {
+                    "connected" -> ManisoftBluePalette.OnlineGreen
+                    "ringing" -> ManisoftBluePalette.WarningAmber
+                    "missed", "declined" -> ManisoftBluePalette.AlertCrimson
+                    else -> ManisoftBluePalette.TextSecondary
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = ManisoftBluePalette.CardNavy,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isLive) ManisoftBluePalette.OnlineGreen.copy(alpha = 0.65f) else ManisoftBluePalette.BorderBlue,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_call_card_${call.id}"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(ManisoftBluePalette.ElevatedNavy),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (call.callType == "video") Icons.Filled.Videocam else Icons.Filled.Call,
+                                    contentDescription = call.callType,
+                                    tint = ManisoftBluePalette.SkyCyan,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${call.callerName} → ${call.calleeName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ManisoftBluePalette.TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val durationPart = if (call.durationSec > 0L) " • ${formatDuration(call.durationSec.toInt())}" else ""
+                                Text(
+                                    text = "${call.callType.uppercase()}$durationPart • ${formatChatListTime(call.createdAtMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ManisoftBluePalette.TextSecondary,
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = statusColor.copy(alpha = 0.2f),
+                            ) {
+                                Text(
+                                    text = call.status.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusColor,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+
+                        if (isLive) {
+                            Button(
+                                onClick = { onForceEndCall(call) },
+                                enabled = isOwnerAdmin,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ManisoftBluePalette.AlertCrimson,
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_force_end_call_${call.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CallEnd,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Force Terminate Live Call", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+@Composable
+private fun CallOpsMetricCard(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = ManisoftBluePalette.ElevatedNavy,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                color = accent,
+                fontWeight = FontWeight.ExtraBold,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = ManisoftBluePalette.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}

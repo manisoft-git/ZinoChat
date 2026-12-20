@@ -7,11 +7,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.crypto.ElziCryptoManager
 import com.example.crypto.IdentityKeyBundle
+import com.example.data.CallLiveState
 import com.example.data.CallSession
+import com.example.data.CallVideoCodec
 import com.example.data.ChatListItem
 import com.example.data.ChatThread
 import com.example.data.DecryptedMessage
 import com.example.data.DirectoryProfile
+import com.example.data.ElziCallAudioEngine
 import com.example.data.ElziMessageFormatter
 import com.example.data.ElziNotificationManager
 import com.example.data.ElziRepository
@@ -31,6 +34,8 @@ import com.example.data.UserReport
 import com.example.data.VaultStats
 import com.example.data.VoiceNoteManager
 import com.example.data.sanitizeLegacyBrandText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -60,6 +65,7 @@ class ElziViewModel(
     private val cryptoManager: ElziCryptoManager,
     private val mediaProcessor: MediaProcessor,
     val voiceNoteManager: VoiceNoteManager,
+    private val callAudioEngine: ElziCallAudioEngine,
     networkMonitor: NetworkMonitor,
     private val notificationManager: ElziNotificationManager,
     val currentUserId: String,
@@ -100,6 +106,16 @@ class ElziViewModel(
     private val _pendingJumpToMessageId = MutableStateFlow<String?>(null)
     val pendingJumpToMessageId: StateFlow<String?> = _pendingJumpToMessageId.asStateFlow()
 
+    private val _callLiveState = MutableStateFlow(CallLiveState())
+    val callLiveState: StateFlow<CallLiveState> = _callLiveState.asStateFlow()
+
+    private val _remoteCallVideoBitmap = MutableStateFlow<Bitmap?>(null)
+    val remoteCallVideoBitmap: StateFlow<Bitmap?> = _remoteCallVideoBitmap.asStateFlow()
+
+    val localCallAudioLevel: StateFlow<Float> = callAudioEngine.localAudioLevel
+    val remoteCallAudioLevel: StateFlow<Float> = callAudioEngine.remoteAudioLevel
+    val callMicHardwareActive: StateFlow<Boolean> = callAudioEngine.micHardwareActive
+
     val playingVoiceMessageId: StateFlow<String?> = voiceNoteManager.playingMessageId
     val voicePlaybackSpeed: StateFlow<Float> = voiceNoteManager.playbackSpeed
 
@@ -110,6 +126,21 @@ class ElziViewModel(
     private var recordingTimerJob: Job? = null
     private var typingDebounceJob: Job? = null
     private var globalSearchJob: Job? = null
+    private var callMediaObserverJob: Job? = null
+    private var callTimerJob: Job? = null
+    private var callRingTimeoutJob: Job? = null
+
+    private var activeCallCoordinatedId: String? = null
+    private var activeCallCoordinatedStatus: String? = null
+    private var activeCallSessionKey: SecretKey? = null
+    private var txAudioSeq: Long = 0L
+    private var txVideoSeq: Long = 0L
+    private var txStateSeq: Long = 0L
+    private var rxAudioSeq: Long = -1L
+    private var rxVideoSeq: Long = -1L
+    private var rxStateSeq: Long = -1L
+    @Volatile
+    private var lastVideoTxMs: Long = 0L
 
     @Volatile
     private var isAppInForeground: Boolean = true
@@ -128,6 +159,7 @@ class ElziViewModel(
                 .onFailure { Log.w(TAG, "Bootstrap warning: ${it.localizedMessage}") }
         }
         startNotificationWatchers()
+        startCallMediaCoordinator()
     }
 
     fun setAppInForeground(foreground: Boolean) {
@@ -300,6 +332,10 @@ class ElziViewModel(
         repository.observeAllGroupsForAdmin(currentUserId, isManisoftAdmin)
             .safeCatchDefault(emptyList(), "adminGroups")
 
+    val adminAllCalls: StateFlow<List<CallSession>> =
+        repository.observeAllCallsForAdmin(currentUserId, isManisoftAdmin)
+            .safeCatchDefault(emptyList(), "adminAllCalls")
+
     val platformConfig: StateFlow<PlatformConfig> = repository.observePlatformConfig(currentUserId)
         .safeCatchDefault(PlatformConfig(), "platformConfig")
 
@@ -311,8 +347,14 @@ class ElziViewModel(
 
     val activeCallSession: StateFlow<CallSession?> = callsState
         .map { state ->
-            (state as? UiState.Success)?.data?.firstOrNull {
-                it.status == "ringing" || it.status == "connected"
+            val nowMs = System.currentTimeMillis()
+            (state as? UiState.Success)?.data?.firstOrNull { call ->
+                when (call.status) {
+                    "connected" -> true
+                    // Ignore abandoned stale ringing docs older than 90 seconds so dead calls never trap UI
+                    "ringing" -> (nowMs - call.createdAtMs) < 90_000L
+                    else -> false
+                }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
@@ -1369,9 +1411,336 @@ class ElziViewModel(
         }
     }
 
-    // --- VOICE & VIDEO CALLS ---
+    // --- VOICE & VIDEO CALLS + E2EE REAL-TIME MEDIA COORDINATOR ---
+
+    private fun startCallMediaCoordinator() {
+        viewModelScope.launch {
+            activeCallSession.collect { call ->
+                if (call == null) {
+                    teardownCallMedia()
+                    return@collect
+                }
+
+                val isNewCall = activeCallCoordinatedId != call.id
+                val prevStatus = activeCallCoordinatedStatus
+                activeCallCoordinatedId = call.id
+                activeCallCoordinatedStatus = call.status
+
+                if (isNewCall) {
+                    teardownCallMedia(preserveCallId = call.id)
+                    activeCallSessionKey = cryptoManager.deriveChatSessionKey(call.id, call.participantUids)
+                    val isVideo = call.callType == "video"
+                    val codeHash = (abs(call.id.hashCode()) % 900000) + 100000
+                    val safetyCode = "${codeHash / 1000} ${codeHash % 1000}"
+                    _callLiveState.value = CallLiveState(
+                        isMuted = false,
+                        isSpeakerOn = isVideo,
+                        isCameraOn = isVideo,
+                        isFrontCamera = true,
+                        isMinimized = false,
+                        elapsedSec = 0,
+                        peerMuted = false,
+                        peerCameraOn = isVideo,
+                        safetyCode = safetyCode,
+                    )
+                } else if (call.callType == "video" && !_callLiveState.value.isSpeakerOn && prevStatus == "connected") {
+                    // Call upgraded mid-session from voice -> video: route to speaker & activate camera
+                    callAudioEngine.setSpeakerphone(true)
+                    _callLiveState.value = _callLiveState.value.copy(
+                        isSpeakerOn = true,
+                        isCameraOn = true,
+                        peerCameraOn = true,
+                    )
+                }
+
+                when (call.status) {
+                    "ringing" -> {
+                        if (isNewCall || prevStatus != "ringing") {
+                            voiceNoteManager.stopPlayback()
+                            callAudioEngine.startRinging(isIncoming = call.calleeUid == currentUserId)
+                            if (call.callerUid == currentUserId) {
+                                callRingTimeoutJob?.cancel()
+                                callRingTimeoutJob = viewModelScope.launch {
+                                    delay(45_000L)
+                                    val latest = activeCallSession.value
+                                    if (latest != null && latest.id == call.id && latest.status == "ringing") {
+                                        repository.updateCallStatus(call.id, "missed", 0)
+                                        _statusBanner.value = "No answer from ${call.calleeName}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    "connected" -> {
+                        if (isNewCall || prevStatus != "connected") {
+                            callRingTimeoutJob?.cancel()
+                            callRingTimeoutJob = null
+                            voiceNoteManager.stopPlayback()
+                            startConnectedCallStreams(call)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startConnectedCallStreams(call: CallSession) {
+        val sessionKey = activeCallSessionKey
+            ?: cryptoManager.deriveChatSessionKey(call.id, call.participantUids).also { activeCallSessionKey = it }
+
+        // 1. Live call elapsed timer + Mani$oft maxCallMinutes safety cap enforcement
+        callTimerJob?.cancel()
+        callTimerJob = viewModelScope.launch {
+            while (true) {
+                delay(1000L)
+                val nextSec = _callLiveState.value.elapsedSec + 1
+                _callLiveState.value = _callLiveState.value.copy(elapsedSec = nextSec)
+                val capMin = platformConfig.value.maxCallMinutes
+                if (capMin > 0L && !isManisoftAdmin && nextSec >= capMin * 60L) {
+                    _statusBanner.value = "Call reached the ${capMin}-minute platform duration limit"
+                    endCall(call.id, nextSec, true)
+                    break
+                }
+            }
+        }
+
+        // 2. Start real hardware audio capture (AudioRecord + AEC/NS) & playback (AudioTrack)
+        val live = _callLiveState.value
+        callAudioEngine.startConnectedAudio(
+            initialSpeakerOn = live.isSpeakerOn,
+            initialMuted = live.isMuted,
+        ) { encodedAdpcm, audioLevel ->
+            val currentCall = activeCallSession.value ?: return@startConnectedAudio
+            if (currentCall.id != call.id || currentCall.status != "connected") return@startConnectedAudio
+            val encrypted = cryptoManager.encryptBytes(encodedAdpcm, sessionKey)
+            val seq = ++txAudioSeq
+            val slotId = "${currentUserId}_a${seq % 4L}"
+            viewModelScope.launch(Dispatchers.IO) {
+                repository.publishCallMediaPacket(
+                    callId = call.id,
+                    slotId = slotId,
+                    participantUids = call.participantUids,
+                    mediaKind = "audio",
+                    seq = seq,
+                    ciphertext = encrypted.ciphertextBase64,
+                    iv = encrypted.ivBase64,
+                    audioLevel = audioLevel.toDouble(),
+                ).onSuccess {
+                    _callLiveState.value = _callLiveState.value.copy(txPackets = _callLiveState.value.txPackets + 1)
+                }
+            }
+        }
+
+        // 3. Publish our initial mute/camera live status packet
+        publishCallControlState(call)
+
+        // 4. Subscribe to peer's E2EE audio, video, and state packets
+        callMediaObserverJob?.cancel()
+        callMediaObserverJob = viewModelScope.launch {
+            repository.observeCallMedia(call.id, currentUserId).collect { packets ->
+                val remotePackets = packets.filter { it.senderUid != currentUserId }
+                if (remotePackets.isEmpty()) return@collect
+
+                // Process new audio chunks in strict sequence order
+                val newAudio = remotePackets
+                    .filter { it.mediaKind == "audio" && it.seq > rxAudioSeq && it.ciphertext.isNotBlank() && it.iv.isNotBlank() }
+                    .sortedBy { it.seq }
+                for (pkt in newAudio) {
+                    rxAudioSeq = pkt.seq
+                    val decrypted = cryptoManager.decryptBytes(pkt.ciphertext, pkt.iv, sessionKey)
+                    if (decrypted != null) {
+                        callAudioEngine.playRemoteEncodedAudio(decrypted)
+                        _callLiveState.value = _callLiveState.value.copy(rxPackets = _callLiveState.value.rxPackets + 1)
+                    }
+                }
+
+                // Process latest video frame only (drop stale frames so latency stays ultra-low)
+                val latestVideo = remotePackets
+                    .filter { it.mediaKind == "video" && it.seq > rxVideoSeq && it.ciphertext.isNotBlank() && it.iv.isNotBlank() }
+                    .maxByOrNull { it.seq }
+                if (latestVideo != null) {
+                    rxVideoSeq = latestVideo.seq
+                    val bmp = withContext(Dispatchers.Default) {
+                        val decryptedJpeg = cryptoManager.decryptBytes(latestVideo.ciphertext, latestVideo.iv, sessionKey)
+                        decryptedJpeg?.let { CallVideoCodec.decodeJpegToBitmap(it) }
+                    }
+                    if (bmp != null) {
+                        _remoteCallVideoBitmap.value = bmp
+                        _callLiveState.value = _callLiveState.value.copy(
+                            peerCameraOn = true,
+                            rxPackets = _callLiveState.value.rxPackets + 1,
+                        )
+                    }
+                }
+
+                // Process peer mute / camera / live reaction updates
+                val latestState = remotePackets
+                    .filter { it.mediaKind == "state" && it.seq > rxStateSeq }
+                    .maxByOrNull { it.seq }
+                if (latestState != null) {
+                    rxStateSeq = latestState.seq
+                    val prev = _callLiveState.value
+                    val peerCam = latestState.cameraOn ?: prev.peerCameraOn
+                    if (!peerCam) {
+                        _remoteCallVideoBitmap.value = null
+                    }
+                    val incomingEmoji = latestState.reaction?.takeIf { it.isNotBlank() }
+                    _callLiveState.value = prev.copy(
+                        peerMuted = latestState.muted ?: prev.peerMuted,
+                        peerCameraOn = peerCam,
+                        latestReaction = incomingEmoji ?: prev.latestReaction,
+                        latestReactionId = if (incomingEmoji != null) System.currentTimeMillis() else prev.latestReactionId,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun publishCallControlState(call: CallSession, reaction: String? = null) {
+        val live = _callLiveState.value
+        val seq = ++txStateSeq
+        val slotId = "${currentUserId}_state"
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.publishCallMediaPacket(
+                callId = call.id,
+                slotId = slotId,
+                participantUids = call.participantUids,
+                mediaKind = "state",
+                seq = seq,
+                ciphertext = "",
+                iv = "",
+                muted = live.isMuted,
+                cameraOn = live.isCameraOn && call.callType == "video",
+                reaction = reaction,
+            )
+        }
+    }
+
+    private fun teardownCallMedia(preserveCallId: String? = null) {
+        callMediaObserverJob?.cancel()
+        callMediaObserverJob = null
+        callTimerJob?.cancel()
+        callTimerJob = null
+        callRingTimeoutJob?.cancel()
+        callRingTimeoutJob = null
+        callAudioEngine.releaseAll()
+        if (preserveCallId == null) {
+            activeCallCoordinatedId = null
+            activeCallCoordinatedStatus = null
+            activeCallSessionKey = null
+            _callLiveState.value = CallLiveState()
+        }
+        _remoteCallVideoBitmap.value = null
+        txAudioSeq = 0L
+        txVideoSeq = 0L
+        txStateSeq = 0L
+        rxAudioSeq = -1L
+        rxVideoSeq = -1L
+        rxStateSeq = -1L
+        lastVideoTxMs = 0L
+    }
+
+    fun onCallMicPermissionGranted() {
+        val call = activeCallSession.value ?: return
+        if (call.status == "connected" && !callAudioEngine.micHardwareActive.value) {
+            startConnectedCallStreams(call)
+        }
+    }
+
+    fun onLocalVideoFrameCaptured(jpegBytes: ByteArray) {
+        val call = activeCallSession.value ?: return
+        if (call.status != "connected" || call.callType != "video") return
+        if (!_callLiveState.value.isCameraOn) return
+        val now = System.currentTimeMillis()
+        // ~3.5 fps across 3 rolling Firestore slots keeps per-doc writes <= 1/sec
+        if (now - lastVideoTxMs < 290L) return
+        lastVideoTxMs = now
+
+        val sessionKey = activeCallSessionKey
+            ?: cryptoManager.deriveChatSessionKey(call.id, call.participantUids).also { activeCallSessionKey = it }
+        viewModelScope.launch(Dispatchers.Default) {
+            val encrypted = cryptoManager.encryptBytes(jpegBytes, sessionKey)
+            val seq = ++txVideoSeq
+            val slotId = "${currentUserId}_v${seq % 3L}"
+            repository.publishCallMediaPacket(
+                callId = call.id,
+                slotId = slotId,
+                participantUids = call.participantUids,
+                mediaKind = "video",
+                seq = seq,
+                ciphertext = encrypted.ciphertextBase64,
+                iv = encrypted.ivBase64,
+                cameraOn = true,
+            ).onSuccess {
+                _callLiveState.value = _callLiveState.value.copy(txPackets = _callLiveState.value.txPackets + 1)
+            }
+        }
+    }
+
+    fun toggleCallMute() {
+        val nextMuted = !_callLiveState.value.isMuted
+        callAudioEngine.setMuted(nextMuted)
+        _callLiveState.value = _callLiveState.value.copy(isMuted = nextMuted)
+        activeCallSession.value?.let { publishCallControlState(it) }
+    }
+
+    fun toggleCallSpeaker() {
+        val nextSpeaker = !_callLiveState.value.isSpeakerOn
+        callAudioEngine.setSpeakerphone(nextSpeaker)
+        _callLiveState.value = _callLiveState.value.copy(isSpeakerOn = nextSpeaker)
+    }
+
+    fun toggleCallCamera() {
+        val nextCam = !_callLiveState.value.isCameraOn
+        _callLiveState.value = _callLiveState.value.copy(isCameraOn = nextCam)
+        activeCallSession.value?.let { publishCallControlState(it) }
+    }
+
+    fun flipCallCamera() {
+        _callLiveState.value = _callLiveState.value.copy(isFrontCamera = !_callLiveState.value.isFrontCamera)
+    }
+
+    fun setCallMinimized(minimized: Boolean) {
+        _callLiveState.value = _callLiveState.value.copy(isMinimized = minimized)
+    }
+
+    fun sendCallReaction(emoji: String) {
+        val call = activeCallSession.value ?: return
+        _callLiveState.value = _callLiveState.value.copy(
+            latestReaction = emoji,
+            latestReactionId = System.currentTimeMillis(),
+        )
+        publishCallControlState(call, reaction = emoji)
+    }
+
+    fun upgradeActiveCallToVideo() {
+        val call = activeCallSession.value ?: return
+        if (call.callType == "video") return
+        val cfg = platformConfig.value
+        if (!cfg.allowVideoCalls && !isManisoftAdmin) {
+            _statusBanner.value = "Video calling is temporarily paused by Mani\$oft"
+            return
+        }
+        viewModelScope.launch {
+            repository.upgradeCallToVideo(call.id)
+                .onSuccess {
+                    callAudioEngine.setSpeakerphone(true)
+                    _callLiveState.value = _callLiveState.value.copy(isSpeakerOn = true, isCameraOn = true)
+                    publishCallControlState(call.copy(callType = "video"))
+                    _statusBanner.value = "Switched to E2EE Video Call"
+                }
+                .onFailure {
+                    _statusBanner.value = it.localizedMessage ?: "Unable to switch to video"
+                }
+        }
+    }
 
     fun startCall(peerUid: String, peerName: String, callType: String) {
+        if (peerUid.isBlank() || peerUid == currentUserId) {
+            _statusBanner.value = "Select another Elzi contact to place a call"
+            return
+        }
         if (isCurrentUserSuspended) {
             _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
             return
@@ -1379,6 +1748,10 @@ class ElziViewModel(
         val cfg = platformConfig.value
         if ((cfg.maintenanceMode || !cfg.allowCalls) && !isManisoftAdmin) {
             _statusBanner.value = "Calling is temporarily paused by Mani\$oft"
+            return
+        }
+        if (callType == "video" && !cfg.allowVideoCalls && !isManisoftAdmin) {
+            _statusBanner.value = "Video calling is temporarily paused by Mani\$oft"
             return
         }
         val me = ownProfile.value ?: return
@@ -1393,13 +1766,33 @@ class ElziViewModel(
     }
 
     fun declineCall(callId: String) {
+        teardownCallMedia()
         viewModelScope.launch { repository.updateCallStatus(callId, "declined", 0) }
     }
 
     fun endCall(callId: String, durationSec: Int, wasConnected: Boolean) {
+        val elapsed = maxOf(durationSec, _callLiveState.value.elapsedSec)
+        teardownCallMedia()
         viewModelScope.launch {
             val finalStatus = if (wasConnected) "ended" else "missed"
-            repository.updateCallStatus(callId, finalStatus, durationSec)
+            repository.updateCallStatus(callId, finalStatus, elapsed)
+        }
+    }
+
+    fun adminForceEndCall(call: CallSession) {
+        viewModelScope.launch {
+            repository.adminForceEndCall(call.id, call.durationSec.toInt())
+                .onSuccess {
+                    _statusBanner.value = "Terminated active call (${call.callerName} ↔ ${call.calleeName})"
+                    logAdminAudit(
+                        action = "FORCE_END_CALL",
+                        category = "moderation",
+                        severity = "warning",
+                        targetLabel = "${call.callerName} ↔ ${call.calleeName}",
+                        summary = "Force-terminated active ${call.callType} call via Mani\$oft Call Ops.",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to terminate call" }
         }
     }
 
@@ -1661,7 +2054,7 @@ class ElziViewModel(
                         if (config.maintenanceMode) add("Maintenance ON")
                         if (config.slowModeSeconds > 0L) add("SlowMode=${config.slowModeSeconds}s")
                         if (config.bannerText.isNotBlank()) add("Banner: \"${config.bannerText.take(60)}\"")
-                        add("Burn=${config.allowBurnMessages}, Stories=${config.allowStories}, Calls=${config.allowCalls}, Broadcasts=${config.allowBroadcasts}")
+                        add("Burn=${config.allowBurnMessages}, Stories=${config.allowStories}, Calls=${config.allowCalls}, Video=${config.allowVideoCalls}, MaxCall=${config.maxCallMinutes}m, Broadcasts=${config.allowBroadcasts}")
                     }
                     val actionLabel = when {
                         config.appKillSwitch -> "APP_KILL_SWITCH"
@@ -2005,6 +2398,7 @@ class ElziViewModel(
     override fun onCleared() {
         super.onCleared()
         voiceNoteManager.releaseAll()
+        teardownCallMedia()
     }
 
     private companion object {

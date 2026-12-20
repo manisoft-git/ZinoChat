@@ -183,6 +183,21 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidCallMediaPacket(data) {
+      return data.callId is string && data.callId.size() >= 1 && data.callId.size() <= 128 &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             isBoundedStringList(data.participantUids, 2) && data.participantUids.size() == 2 &&
+             data.mediaKind is string && data.mediaKind in ['audio', 'video', 'state'] &&
+             data.seq is int && data.seq >= 0 && data.seq <= 1000000000 &&
+             data.ciphertext is string && data.ciphertext.size() <= 120000 &&
+             data.iv is string && data.iv.size() <= 128 &&
+             (!('audioLevel' in data) || data.audioLevel == null || (data.audioLevel is number && data.audioLevel >= 0 && data.audioLevel <= 1)) &&
+             (!('muted' in data) || data.muted == null || data.muted is bool) &&
+             (!('cameraOn' in data) || data.cameraOn == null || data.cameraOn is bool) &&
+             (!('reaction' in data) || data.reaction == null || (data.reaction is string && data.reaction.size() <= 16)) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     function isValidUserReport(data) {
       return data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128 &&
              data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 60 &&
@@ -202,6 +217,8 @@ service cloud.firestore {
              data.bannerSeverity is string && data.bannerSeverity in ['info', 'alert'] &&
              data.allowStories is bool &&
              data.allowCalls is bool &&
+             (!('allowVideoCalls' in data) || data.allowVideoCalls is bool) &&
+             (!('maxCallMinutes' in data) || (data.maxCallMinutes is int && data.maxCallMinutes in [0, 15, 30, 60])) &&
              data.allowBurnMessages is bool &&
              data.allowBroadcasts is bool &&
              data.maintenanceMode is bool &&
@@ -443,16 +460,23 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(statusId) && (existing().userId == request.auth.uid || isManisoftAdmin());
     }
 
-    // --- 5. Real-Time Voice & Video Call Signaling ---
+    // --- 5. Real-Time Voice & Video Call Signaling + Zero-Knowledge E2EE Media Relay ---
     match /calls/{callId} {
-      allow get: if isSignedIn() && isValidId(callId) && resource != null && request.auth.uid in existing().participantUids;
-      allow list: if isSignedIn() && request.auth.uid in existing().participantUids;
+      allow get: if isSignedIn() && isValidId(callId) && resource != null && (
+        request.auth.uid in existing().participantUids ||
+        isManisoftAdmin()
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in existing().participantUids ||
+        isManisoftAdmin()
+      );
 
       allow create: if isSignedIn() &&
                        isValidId(callId) &&
                        incoming().callerUid == request.auth.uid &&
                        request.auth.uid in incoming().participantUids &&
                        incoming().calleeUid in incoming().participantUids &&
+                       incoming().callerUid != incoming().calleeUid &&
                        incoming().status == 'ringing' &&
                        incoming().durationSec == 0 &&
                        incoming().keys().hasAll(['participantUids', 'callerUid', 'calleeUid', 'callerName', 'calleeName', 'callType', 'status', 'durationSec', 'createdAt', 'updatedAt']) &&
@@ -461,7 +485,6 @@ service cloud.firestore {
 
       allow update: if isSignedIn() &&
                        isValidId(callId) &&
-                       request.auth.uid in existing().participantUids &&
                        isValidCallSession(incoming()) &&
                        existing().status in ['ringing', 'connected'] &&
                        incoming().participantUids == existing().participantUids &&
@@ -469,11 +492,44 @@ service cloud.firestore {
                        incoming().calleeUid == existing().calleeUid &&
                        incoming().callerName == existing().callerName &&
                        incoming().calleeName == existing().calleeName &&
-                       incoming().callType == existing().callType &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSec', 'updatedAt']);
+                       (
+                         // Participant updates status, duration, or upgrades voice call -> video mid-call
+                         (request.auth.uid in existing().participantUids &&
+                          (incoming().callType == existing().callType || (existing().callType == 'voice' && incoming().callType == 'video')) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSec', 'callType', 'updatedAt'])) ||
+                         // Verified Mani$oft Owner Admin force-terminates an active call for safety/moderation
+                         (isManisoftAdmin() &&
+                          incoming().callType == existing().callType &&
+                          incoming().status == 'ended' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSec', 'updatedAt']))
+                       );
 
-      allow delete: if isSignedIn() && isValidId(callId) && request.auth.uid in existing().participantUids;
+      allow delete: if isSignedIn() && isValidId(callId) && (
+        request.auth.uid in existing().participantUids ||
+        isManisoftAdmin()
+      );
+
+      match /media/{slotId} {
+        // Strictly participant-only E2EE audio/video packets (not even Mani$oft admin can read media)
+        allow get: if isSignedIn() && isValidId(callId) && isValidId(slotId) && resource != null && request.auth.uid in existing().participantUids;
+        allow list: if isSignedIn() && isValidId(callId) && request.auth.uid in existing().participantUids;
+
+        allow create, update: if isSignedIn() &&
+                                 isValidId(callId) &&
+                                 isValidId(slotId) &&
+                                 incoming().callId == callId &&
+                                 incoming().senderUid == request.auth.uid &&
+                                 request.auth.uid in incoming().participantUids &&
+                                 incoming().keys().hasAll(['callId', 'senderUid', 'participantUids', 'mediaKind', 'seq', 'ciphertext', 'iv', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['callId', 'senderUid', 'participantUids', 'mediaKind', 'seq', 'ciphertext', 'iv', 'audioLevel', 'muted', 'cameraOn', 'reaction', 'updatedAt']) &&
+                                 isValidCallMediaPacket(incoming()) &&
+                                 exists(/databases/$(database)/documents/calls/$(callId)) &&
+                                 get(/databases/$(database)/documents/calls/$(callId)).data.participantUids == incoming().participantUids &&
+                                 get(/databases/$(database)/documents/calls/$(callId)).data.status in ['ringing', 'connected'];
+
+        allow delete: if isSignedIn() && isValidId(callId) && isValidId(slotId) && request.auth.uid in existing().participantUids;
+      }
     }
 
     // --- 6. User Abuse Reports & Mani$oft Moderation Queue ---
@@ -513,6 +569,7 @@ service cloud.firestore {
                                incoming().keys().hasAll(['bannerText', 'bannerSeverity', 'allowStories', 'allowCalls', 'allowBurnMessages', 'allowBroadcasts', 'maintenanceMode', 'updatedBy', 'updatedAt']) &&
                                incoming().keys().hasOnly([
                                  'bannerText', 'bannerSeverity', 'allowStories', 'allowCalls',
+                                 'allowVideoCalls', 'maxCallMinutes',
                                  'allowBurnMessages', 'allowBroadcasts', 'maintenanceMode',
                                  'suspendedUids', 'slowModeSeconds',
                                  'latestVersionCode', 'minRequiredVersionCode', 'updateWarningMessage', 'updateUrl',

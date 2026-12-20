@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
@@ -74,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.AdminAuditEvent
+import com.example.data.CallSession
 import com.example.data.ChatThread
 import com.example.data.DEFAULT_SECRET_PIN
 import com.example.data.DirectoryProfile
@@ -223,6 +225,7 @@ fun ManisoftSecretPanelDialog(
     vaultStats: VaultStats,
     allUsers: List<DirectoryProfile>,
     adminGroups: List<ChatThread> = emptyList(),
+    adminCalls: List<CallSession> = emptyList(),
     userReports: List<UserReport>,
     activeStatuses: List<StatusUpdate>,
     platformConfig: PlatformConfig,
@@ -236,6 +239,7 @@ fun ManisoftSecretPanelDialog(
     onSetGroupSlowMode: (ChatThread, Long) -> Unit = { _, _ -> },
     onRemoveGroupMember: (ChatThread, String, String) -> Unit = { _, _, _ -> },
     onDissolveGroup: (ChatThread) -> Unit = {},
+    onForceEndCall: (CallSession) -> Unit = {},
     onSendOfficialMessage: (DirectoryProfile, String) -> Unit,
     onBroadcastOfficialMessage: (List<DirectoryProfile>, String) -> Unit,
     onPostOfficialStatus: (String, Int) -> Unit,
@@ -247,13 +251,14 @@ fun ManisoftSecretPanelDialog(
     onSaveSecretSettings: (newPin: String, stealthMode: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=Overview, 1=Users, 2=Reports, 3=Comms, 4=Controls, 5=Audit, 6=Security, 7=Groups
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Overview, 1=Users, 2=Reports, 3=Comms, 4=Controls, 5=Audit, 6=Security, 7=Groups, 8=Calls
     var newPin by remember(userAccount?.secretPin) {
         mutableStateOf(userAccount?.secretPin?.ifBlank { DEFAULT_SECRET_PIN } ?: DEFAULT_SECRET_PIN)
     }
     var stealthMode by remember(userAccount?.stealthMode) { mutableStateOf(userAccount?.stealthMode ?: false) }
 
     val openReportsCount = remember(userReports) { userReports.count { it.status == "open" } }
+    val activeCallsCount = remember(adminCalls) { adminCalls.count { it.status == "ringing" || it.status == "connected" } }
     val onlineUsersCount = remember(allUsers) { allUsers.count { it.online } }
     var directMessageTarget by remember { mutableStateOf<DirectoryProfile?>(null) }
 
@@ -406,6 +411,14 @@ fun ManisoftSecretPanelDialog(
                     tag = "admin_tab_groups",
                 )
                 ManisoftTabChip(
+                    label = "Calls (${adminCalls.size})",
+                    icon = Icons.Filled.Call,
+                    selected = selectedTab == 8,
+                    badgeCount = activeCallsCount,
+                    onClick = { selectedTab = 8 },
+                    tag = "admin_tab_calls",
+                )
+                ManisoftTabChip(
                     label = "Reports",
                     icon = Icons.Filled.Flag,
                     selected = selectedTab == 2,
@@ -459,6 +472,8 @@ fun ManisoftSecretPanelDialog(
                     hiddenUsers = allUsers.count { !it.discoverable },
                     totalGroups = adminGroups.size,
                     lockedGroups = adminGroups.count { it.isAdminOnlyPosting },
+                    activeCallsCount = activeCallsCount,
+                    totalPlatformCalls = adminCalls.size,
                     openReports = openReportsCount,
                     totalReports = userReports.size,
                     resolvedReports = userReports.count { it.status == "resolved" },
@@ -544,6 +559,13 @@ fun ManisoftSecretPanelDialog(
                     onMessageUserOfficial = { target -> directMessageTarget = target },
                     modifier = Modifier.weight(1f),
                 )
+
+                8 -> ManisoftCallsTab(
+                    calls = adminCalls,
+                    isOwnerAdmin = isOwnerAdmin,
+                    onForceEndCall = onForceEndCall,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }
@@ -622,6 +644,8 @@ private fun ManisoftOverviewTab(
     hiddenUsers: Int,
     totalGroups: Int,
     lockedGroups: Int,
+    activeCallsCount: Int,
+    totalPlatformCalls: Int,
     openReports: Int,
     totalReports: Int,
     resolvedReports: Int,
@@ -790,9 +814,10 @@ private fun ManisoftOverviewTab(
                             color = ManisoftBluePalette.TextSecondary,
                         )
                         Text(
-                            text = "Calls: ${vaultStats.totalCalls}",
+                            text = if (activeCallsCount > 0) "Live Calls: $activeCallsCount (${maxOf(totalPlatformCalls, vaultStats.totalCalls)})"
+                            else "Calls: ${maxOf(totalPlatformCalls, vaultStats.totalCalls)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = ManisoftBluePalette.SkyCyan,
+                            color = if (activeCallsCount > 0) ManisoftBluePalette.OnlineGreen else ManisoftBluePalette.SkyCyan,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -804,7 +829,8 @@ private fun ManisoftOverviewTab(
                     ) {
                         ServiceStatusPill("Burn", platformConfig.allowBurnMessages)
                         ServiceStatusPill("Stories", platformConfig.allowStories)
-                        ServiceStatusPill("Calls", platformConfig.allowCalls)
+                        ServiceStatusPill("Voice", platformConfig.allowCalls)
+                        ServiceStatusPill("Video", platformConfig.allowCalls && platformConfig.allowVideoCalls)
                         ServiceStatusPill("Broadcasts", platformConfig.allowBroadcasts)
                         ServiceStatusPill(
                             label = if (platformConfig.slowModeSeconds > 0L) "Slow ${platformConfig.slowModeSeconds}s" else "Slow Off",

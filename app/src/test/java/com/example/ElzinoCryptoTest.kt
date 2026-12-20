@@ -987,6 +987,41 @@ class ElziCryptoTest {
             killedConfig.evaluateLifecycleGate(installedVersionCode = 1, isOwnerAdmin = true),
         )
     }
+
+    @Test
+    fun `ima adpcm voice codec compresses 4x, reconstructs speech waveform across E2EE, and computes RMS`() {
+        // Generate 2800-sample (350ms @ 8kHz) 440Hz sine wave mimicking speech energy
+        val sampleCount = 2800
+        val pcm = ShortArray(sampleCount) { i ->
+            (kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * i / 8000.0) * 14000.0).toInt().toShort()
+        }
+        val rms = com.example.data.ImaAdpcmCodec.computeNormalizedRms(pcm)
+        assertTrue("Speech RMS should be clearly active: $rms", rms > 0.35f)
+        assertEquals(0f, com.example.data.ImaAdpcmCodec.computeNormalizedRms(ShortArray(sampleCount)), 0.0001f)
+
+        val encoded = com.example.data.ImaAdpcmCodec.encode(pcm)
+        // Raw PCM16 would be 5600 bytes; 4-bit IMA-ADPCM + 5-byte header should be ~1405 bytes (~4:1 compression)
+        assertTrue("Expected ~4:1 compression, got ${encoded.size}", encoded.size in 1400..1410)
+
+        // Encrypt & decrypt across two independent phones using call session key
+        val phoneA = newManager()
+        val phoneB = newManager()
+        val callKeyA = phoneA.deriveChatSessionKey("call_live_1", listOf("alice", "bob"))
+        val callKeyB = phoneB.deriveChatSessionKey("call_live_1", listOf("bob", "alice"))
+        val encryptedPacket = phoneA.encryptBytes(encoded, callKeyA)
+        val decryptedPacket = phoneB.decryptBytes(encryptedPacket.ciphertextBase64, encryptedPacket.ivBase64, callKeyB)!!
+
+        val decoded = com.example.data.ImaAdpcmCodec.decode(decryptedPacket)
+        assertEquals(sampleCount, decoded.size)
+        val decodedRms = com.example.data.ImaAdpcmCodec.computeNormalizedRms(decoded)
+        assertTrue("Reconstructed RMS should match closely (orig=$rms, dec=$decodedRms)", kotlin.math.abs(rms - decodedRms) < 0.15f)
+
+        // PlatformConfig call governance defaults
+        val defaults = PlatformConfig()
+        assertTrue(defaults.allowCalls)
+        assertTrue(defaults.allowVideoCalls)
+        assertEquals(0L, defaults.maxCallMinutes)
+    }
 }
 
 

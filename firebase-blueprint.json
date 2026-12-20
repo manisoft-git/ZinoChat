@@ -158,6 +158,26 @@
       },
       "required": ["participantUids", "callerUid", "calleeUid", "callerName", "calleeName", "callType", "status", "durationSec", "createdAt", "updatedAt"]
     },
+    "CallMediaPacket": {
+      "title": "CallMediaPacket",
+      "description": "Participant-isolated rolling E2EE audio/video/state packet under calls/{callId}/media/{slotId}.",
+      "type": "object",
+      "properties": {
+        "callId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "participantUids": { "type": "array", "items": { "type": "string" } },
+        "mediaKind": { "type": "string", "enum": ["audio", "video", "state"] },
+        "seq": { "type": "integer" },
+        "ciphertext": { "type": "string" },
+        "iv": { "type": "string" },
+        "audioLevel": { "type": "number" },
+        "muted": { "type": "boolean" },
+        "cameraOn": { "type": "boolean" },
+        "reaction": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callId", "senderUid", "participantUids", "mediaKind", "seq", "ciphertext", "iv", "updatedAt"]
+    },
     "UserReport": {
       "title": "UserReport",
       "description": "User safety report submitted against another user or message, reviewed in the Mani$oft Executive Command Center.",
@@ -186,6 +206,8 @@
         "bannerSeverity": { "type": "string", "enum": ["info", "alert"] },
         "allowStories": { "type": "boolean" },
         "allowCalls": { "type": "boolean" },
+        "allowVideoCalls": { "type": "boolean" },
+        "maxCallMinutes": { "type": "integer", "enum": [0, 15, 30, 60] },
         "allowBurnMessages": { "type": "boolean" },
         "allowBroadcasts": { "type": "boolean" },
         "maintenanceMode": { "type": "boolean" },
@@ -247,6 +269,10 @@
     "/calls/{callId}": {
       "schema": { "$ref": "#/entities/CallSession" },
       "description": "Participant-isolated voice and video call signaling."
+    },
+    "/calls/{callId}/media/{slotId}": {
+      "schema": { "$ref": "#/entities/CallMediaPacket" },
+      "description": "Zero-knowledge E2EE real-time audio/video/state ring-buffer packets strictly isolated to the two call participants."
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/UserReport" },
