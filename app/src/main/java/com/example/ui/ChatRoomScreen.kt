@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -57,10 +58,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -68,26 +73,39 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LooksOne
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -96,6 +114,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -113,6 +132,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -142,26 +162,40 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.AppPersonalizationStore
+import com.example.data.BurnMessageStore
 import com.example.data.ChatDraftStore
 import com.example.data.ChatFontScaleStore
 import com.example.data.ChatListItem
 import com.example.data.ChatMoodTheme
+import com.example.data.ChatNicknameStore
+import com.example.data.ChatReadCursorStore
 import com.example.data.ChatThemeStore
 import com.example.data.DecryptedMessage
+import com.example.data.DirectoryProfile
 import com.example.data.ElziMessageFormatter
 import com.example.data.ElziSticker
+import com.example.data.MessageReminderStore
+import com.example.data.OFFICIAL_ADMIN_SENDER
 import com.example.data.PinnedMessageStore
+import com.example.data.QuickReplySnippetStore
 import com.example.data.ReplyContext
 import com.example.data.ScheduledMessageStore
 import com.example.data.UiState
+import com.example.data.ViewOnceStore
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.LocalElziColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private val QuickReactions = listOf("❤️", "👍", "😂", "😮", "😢", "🙏")
+private val ExtraReactions = listOf(
+    "🔥", "🎉", "🥰", "🤯", "👏", "💯",
+    "🤩", "🥹", "🙌", "✨", "🌸", "💖",
+    "🫡", "🤝", "🥳", "💅", "☕", "🫶",
+)
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatRoomScreen(
     chatItem: ChatListItem,
@@ -183,6 +217,11 @@ fun ChatRoomScreen(
     onToggleChecklistItem: (DecryptedMessage, Int) -> Unit,
     onSendEvent: (String, String, String, String) -> Unit,
     onSendSticker: (ElziSticker) -> Unit,
+    onSendTicTacToe: () -> Unit,
+    onPlayTicTacToeMove: (DecryptedMessage, Int, String) -> Unit,
+    onSendBillSplit: (String, String, Double, Int) -> Unit,
+    onSendCountdown: (String, Long) -> Unit,
+    onSendQuiz: (String, List<String>, Int) -> Unit,
     onSendPhotoUri: (Uri, String, ReplyContext?) -> Unit,
     onSendCameraBitmap: (Bitmap, String, ReplyContext?) -> Unit,
     onSendDocumentUri: (Uri, ReplyContext?) -> Unit,
@@ -197,6 +236,7 @@ fun ChatRoomScreen(
     onForwardMessage: (ChatListItem, DecryptedMessage) -> Unit,
     onStarMessage: (DecryptedMessage) -> Unit,
     onRecallMessage: (String) -> Unit,
+    onRecallMessages: (List<String>) -> Unit = { ids -> ids.forEach(onRecallMessage) },
     onTypingChanged: (Boolean) -> Unit,
     onSetDisappearingTimer: (Long) -> Unit,
     onTogglePin: () -> Unit,
@@ -204,7 +244,20 @@ fun ChatRoomScreen(
     onStartVoiceCall: () -> Unit,
     onStartVideoCall: () -> Unit,
     onMarkVisibleRead: (List<DecryptedMessage>) -> Unit,
+    onReportUser: (reportedUid: String, reportedName: String, reason: String, details: String) -> Unit,
     onShowMessage: (String) -> Unit,
+    allowBurnMessages: Boolean = true,
+    onSendBurnMessage: (Int, String, ReplyContext?) -> Unit = { _, _, _ -> },
+    slowModeSeconds: Long = 0L,
+    isSlowModeExempt: Boolean = false,
+    pendingJumpToMessageId: String? = null,
+    onClearPendingJump: () -> Unit = {},
+    directoryProfiles: List<DirectoryProfile> = emptyList(),
+    onUpdateGroupSettings: (name: String, color: Int, description: String, adminOnly: Boolean, slowModeSec: Long) -> Unit = { _, _, _, _, _ -> },
+    onToggleGroupMemberAdmin: (String) -> Unit = {},
+    onAddGroupMembers: (List<DirectoryProfile>) -> Unit = {},
+    onRemoveGroupMember: (String, String) -> Unit = { _, _ -> },
+    onLeaveGroup: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (showBackButton) {
@@ -218,8 +271,15 @@ fun ChatRoomScreen(
     val themeStore = remember(context) { ChatThemeStore(context) }
 
     val chatFontSize by ChatFontScaleStore.fontSize.collectAsStateWithLifecycle()
+    val personalization by AppPersonalizationStore.prefs.collectAsStateWithLifecycle()
     val pinnedMessagesMap by PinnedMessageStore.pins.collectAsStateWithLifecycle()
     val allScheduled by ScheduledMessageStore.scheduled.collectAsStateWithLifecycle()
+    val openedViewOnceIds by ViewOnceStore.openedIds.collectAsStateWithLifecycle()
+    val burnExpirations by BurnMessageStore.expirations.collectAsStateWithLifecycle()
+    val quickSnippets by QuickReplySnippetStore.snippets.collectAsStateWithLifecycle()
+    val nicknamesMap by ChatNicknameStore.entries.collectAsStateWithLifecycle()
+    val chatNickNote = nicknamesMap[chatItem.thread.id]
+    val resolvedChatTitle = chatNickNote?.nickname?.takeIf { it.isNotBlank() } ?: chatItem.title
     val chatScheduled = remember(allScheduled, chatItem.thread.id) {
         allScheduled.filter { it.chatId == chatItem.thread.id }
     }
@@ -230,6 +290,8 @@ fun ChatRoomScreen(
         mutableStateOf(ChatDraftStore.getDraft(context, chatItem.thread.id))
     }
     var whisperMode by remember(chatItem.thread.id) { mutableStateOf(false) }
+    var burnTimerSec by remember(chatItem.thread.id) { mutableIntStateOf(0) }
+    var viewOncePhoto by remember(chatItem.thread.id) { mutableStateOf(false) }
     var pendingPhotoUri by remember(chatItem.thread.id) { mutableStateOf<Uri?>(null) }
     var pendingCameraBitmap by remember(chatItem.thread.id) { mutableStateOf<Bitmap?>(null) }
     var replyTarget by remember(chatItem.thread.id) { mutableStateOf<ReplyContext?>(null) }
@@ -237,23 +299,45 @@ fun ChatRoomScreen(
 
     var isSearchOpen by remember(chatItem.thread.id) { mutableStateOf(false) }
     var inChatSearchQuery by remember(chatItem.thread.id) { mutableStateOf("") }
+    var inChatSearchFilter by remember(chatItem.thread.id) { mutableStateOf("all") }
     var activeSearchMatchIdx by remember(chatItem.thread.id) { mutableIntStateOf(0) }
 
+    var selectedMessageIds by remember(chatItem.thread.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkForwardDialog by remember { mutableStateOf(false) }
+    var showManageSnippetsSheet by remember { mutableStateOf(false) }
+    var activeThreadRootId by remember(chatItem.thread.id) { mutableStateOf<String?>(null) }
+    var lastLocalSendMs by remember(chatItem.thread.id) { mutableLongStateOf(0L) }
+    var remainingSlowModeSec by remember(chatItem.thread.id) { mutableIntStateOf(0) }
+
+    BackHandler(enabled = selectedMessageIds.isNotEmpty()) {
+        selectedMessageIds = emptySet()
+    }
+
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showGroupGovernanceSheet by remember(chatItem.thread.id) { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showEmojiStickerTray by remember(chatItem.thread.id) { mutableStateOf(false) }
     var showCreatePollSheet by remember { mutableStateOf(false) }
     var showCreateChecklistSheet by remember { mutableStateOf(false) }
     var showCreateEventSheet by remember { mutableStateOf(false) }
+    var showCreateBillSplitSheet by remember { mutableStateOf(false) }
+    var showCreateCountdownSheet by remember { mutableStateOf(false) }
+    var showCreateQuizSheet by remember { mutableStateOf(false) }
+    var showNicknameDialog by remember { mutableStateOf(false) }
     var showScheduleSheet by remember { mutableStateOf(false) }
     var showMediaHubSheet by remember { mutableStateOf(false) }
+    var showInsightsSheet by remember { mutableStateOf(false) }
     var showThemePickerSheet by remember { mutableStateOf(false) }
     var showSafetySheet by remember { mutableStateOf(false) }
     var showDisappearingDialog by remember { mutableStateOf(false) }
     var lightboxMessage by remember { mutableStateOf<DecryptedMessage?>(null) }
     var actionTarget by remember { mutableStateOf<DecryptedMessage?>(null) }
+    var reminderTarget by remember { mutableStateOf<DecryptedMessage?>(null) }
+    var highlightedMessageId by remember(chatItem.thread.id) { mutableStateOf<String?>(null) }
+    var showMoreReactions by remember(actionTarget?.id) { mutableStateOf(false) }
     var forwardTarget by remember { mutableStateOf<DecryptedMessage?>(null) }
     var pendingExportFile by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    var reportContext by remember { mutableStateOf<Triple<String, String, String>?>(null) }
 
     // Zero-permission Android Photo Picker (Play Policy compliant)
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -308,11 +392,54 @@ fun ChatRoomScreen(
     }
 
     val messagesList = (messagesState as? UiState.Success)?.data.orEmpty()
-    val searchMatchIndices = remember(messagesList, inChatSearchQuery) {
+    val repliesByParentId = remember(messagesList) {
+        messagesList
+            .filter { !it.deleted && !it.replyToId.isNullOrBlank() }
+            .groupBy { it.replyToId!! }
+    }
+    val isGroupAdmin = chatItem.isGroup && (chatItem.thread.isUserGroupAdmin(currentUserId) || isSlowModeExempt)
+    val isBlockedByGroupLock = chatItem.isGroup && chatItem.thread.isAdminOnlyPosting && !isGroupAdmin
+    val effectiveSlowModeSec = maxOf(
+        slowModeSeconds,
+        if (chatItem.isGroup && !isGroupAdmin) chatItem.thread.effectiveGroupSlowModeSeconds else 0L,
+    )
+    val lastOwnMessageMs = remember(messagesList, currentUserId, lastLocalSendMs) {
+        maxOf(
+            lastLocalSendMs,
+            messagesList.lastOrNull { it.senderUid == currentUserId && !it.deleted }?.createdAtMs ?: 0L,
+        )
+    }
+    LaunchedEffect(effectiveSlowModeSec, isSlowModeExempt, chatItem.isVault, lastOwnMessageMs) {
+        if (effectiveSlowModeSec <= 0L || isSlowModeExempt || chatItem.isVault || lastOwnMessageMs <= 0L) {
+            remainingSlowModeSec = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            val remainingMs = (effectiveSlowModeSec * 1000L) - (System.currentTimeMillis() - lastOwnMessageMs)
+            if (remainingMs <= 0L) {
+                remainingSlowModeSec = 0
+                break
+            }
+            remainingSlowModeSec = ((remainingMs + 999L) / 1000L).toInt()
+            kotlinx.coroutines.delay(500L)
+        }
+    }
+    val searchMatchIndices = remember(messagesList, inChatSearchQuery, inChatSearchFilter) {
         val q = inChatSearchQuery.trim()
-        if (q.isEmpty()) emptyList()
+        if (q.isEmpty() && inChatSearchFilter == "all") emptyList()
         else messagesList.mapIndexedNotNull { index, msg ->
-            if (!msg.deleted && msg.plaintext.contains(q, ignoreCase = true)) index else null
+            if (msg.deleted) return@mapIndexedNotNull null
+            val matchesFilter = when (inChatSearchFilter) {
+                "photos" -> msg.messageType == "image"
+                "voice" -> msg.messageType == "audio"
+                "files" -> msg.messageType == "file"
+                "links" -> ElziMessageFormatter.extractUrls(msg.plaintext).isNotEmpty()
+                else -> true
+            }
+            val matchesText = q.isEmpty() ||
+                msg.plaintext.contains(q, ignoreCase = true) ||
+                msg.mediaFileName.contains(q, ignoreCase = true)
+            if (matchesFilter && matchesText) index else null
         }
     }
     val showJumpToBottom by remember(messagesList.size) {
@@ -322,8 +449,26 @@ fun ChatRoomScreen(
         }
     }
 
-    LaunchedEffect(messagesList.size) {
-        if (messagesList.isNotEmpty() && !isSearchOpen) {
+    LaunchedEffect(pendingJumpToMessageId, messagesList) {
+        val jumpId = pendingJumpToMessageId ?: return@LaunchedEffect
+        val idx = messagesList.indexOfFirst { it.id == jumpId }
+        if (idx >= 0) {
+            highlightedMessageId = jumpId
+            listState.animateScrollToItem(idx + 1)
+            onClearPendingJump()
+            kotlinx.coroutines.delay(2_600L)
+            if (highlightedMessageId == jumpId) highlightedMessageId = null
+        }
+    }
+
+    LaunchedEffect(chatItem.thread.id, messagesList.size) {
+        val latestTs = maxOf(
+            System.currentTimeMillis(),
+            chatItem.thread.lastMessageAtMs,
+            messagesList.lastOrNull()?.createdAtMs ?: 0L,
+        )
+        ChatReadCursorStore.markRead(context, chatItem.thread.id, latestTs)
+        if (messagesList.isNotEmpty() && !isSearchOpen && pendingJumpToMessageId == null) {
             listState.animateScrollToItem(messagesList.size)
             onMarkVisibleRead(messagesList)
         }
@@ -335,7 +480,113 @@ fun ChatRoomScreen(
             .background(MaterialTheme.colorScheme.background)
             .imePadding()
     ) {
-        // Chat Room Top Header
+        // Chat Room Top Header OR Contextual Multi-Select Action Bar
+        val selectedMessages = remember(messagesList, selectedMessageIds) {
+            if (selectedMessageIds.isEmpty()) emptyList()
+            else messagesList.filter { it.id in selectedMessageIds && !it.deleted }
+        }
+        val ownSelectedIds = remember(selectedMessages, currentUserId) {
+            selectedMessages.filter { it.senderUid == currentUserId }.map { it.id }
+        }
+
+        if (selectedMessageIds.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                tonalElevation = 4.dp,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.testTag("multiselect_top_bar"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { selectedMessageIds = emptySet() },
+                        modifier = Modifier.testTag("multiselect_close_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Exit multi-select",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Text(
+                        text = "${selectedMessages.size} selected",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 4.dp),
+                    )
+                    IconButton(
+                        onClick = {
+                            val copied = selectedMessages.joinToString("\n") { m ->
+                                val body = ElziMessageFormatter.formatChatListPreview(
+                                    m.plaintext.ifBlank { m.mediaFileName.ifBlank { m.messageType } }
+                                )
+                                "${m.senderName}: $body"
+                            }
+                            if (copied.isNotBlank()) {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Elzi messages", copied))
+                                onShowMessage("Copied ${selectedMessages.size} ${if (selectedMessages.size == 1) "message" else "messages"}")
+                            }
+                            selectedMessageIds = emptySet()
+                        },
+                        modifier = Modifier.testTag("multiselect_copy_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ContentCopy,
+                            contentDescription = "Copy selected messages",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            selectedMessages.forEach { onStarMessage(it) }
+                            onShowMessage("Starred ${selectedMessages.size} ${if (selectedMessages.size == 1) "message" else "messages"}")
+                            selectedMessageIds = emptySet()
+                        },
+                        modifier = Modifier.testTag("multiselect_star_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Star,
+                            contentDescription = "Star selected messages",
+                            tint = elziColors.goldBadge,
+                        )
+                    }
+                    IconButton(
+                        onClick = { showBulkForwardDialog = true },
+                        modifier = Modifier.testTag("multiselect_forward_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Forward,
+                            contentDescription = "Forward selected messages",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    if (ownSelectedIds.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                onRecallMessages(ownSelectedIds)
+                                selectedMessageIds = emptySet()
+                            },
+                            modifier = Modifier.testTag("multiselect_recall_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "Recall selected messages",
+                                tint = ErrorRed,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
@@ -363,7 +614,7 @@ fun ChatRoomScreen(
                 }
 
                 MonogramAvatar(
-                    name = chatItem.title,
+                    name = resolvedChatTitle,
                     colorIndex = chatItem.avatarColorIndex,
                     size = 40.dp,
                     isVault = chatItem.isVault,
@@ -376,16 +627,32 @@ fun ChatRoomScreen(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { showMediaHubSheet = true }
+                        .clickable {
+                            if (chatItem.isGroup) showGroupGovernanceSheet = true
+                            else showMediaHubSheet = true
+                        }
                         .testTag("chat_header_info_button"),
                 ) {
-                    Text(
-                        text = chatItem.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = resolvedChatTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (chatItem.isOfficialAdmin) ManisoftBluePalette.RoyalBlue else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = if (chatItem.isOfficialAdmin) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (chatItem.isOfficialAdmin) {
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Filled.Verified,
+                                contentDescription = "Verified Official Elzi Account",
+                                tint = ManisoftBluePalette.RoyalBlue,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (chatItem.disappearingSeconds > 0L) {
                             Icon(
@@ -400,7 +667,13 @@ fun ChatRoomScreen(
                             chatItem.typingLabel != null -> chatItem.typingLabel
                             chatItem.isVault -> "Message yourself"
                             !isOnline -> "connecting…"
-                            chatItem.isGroup -> "${chatItem.thread.participantUids.size} members"
+                            chatItem.isGroup -> buildString {
+                                append("${chatItem.thread.participantUids.size} members")
+                                if (chatItem.thread.isAdminOnlyPosting) append(" • Admins only")
+                                else if (chatItem.thread.effectiveGroupSlowModeSeconds > 0L) {
+                                    append(" • ${chatItem.thread.effectiveGroupSlowModeSeconds}s slow")
+                                }
+                            }
                             chatItem.peerOnline -> "online"
                             else -> "tap for info"
                         }
@@ -454,12 +727,31 @@ fun ChatRoomScreen(
                         expanded = showOverflowMenu,
                         onDismissRequest = { showOverflowMenu = false },
                     ) {
+                        if (chatItem.isGroup) {
+                            DropdownMenuItem(
+                                text = { Text("Group Info & Governance") },
+                                leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showGroupGovernanceSheet = true
+                                },
+                                modifier = Modifier.testTag("group_info_menu_item"),
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Media, Links & Docs") },
                             leadingIcon = { Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                             onClick = {
                                 showOverflowMenu = false
                                 showMediaHubSheet = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Chat Insights & Stats") },
+                            leadingIcon = { Icon(Icons.Filled.Insights, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showInsightsSheet = true
                             },
                         )
                         DropdownMenuItem(
@@ -510,7 +802,119 @@ fun ChatRoomScreen(
                                 onToggleMute()
                             },
                         )
+                        DropdownMenuItem(
+                            text = { Text("Nickname & Private Note") },
+                            leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showNicknameDialog = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Export Chat") },
+                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            onClick = {
+                                showOverflowMenu = false
+                                if (messagesList.isEmpty()) {
+                                    onShowMessage("No messages to export yet")
+                                } else {
+                                    val transcript = ElziMessageFormatter.formatExportTranscript(resolvedChatTitle, messagesList)
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "Elzi Chat — $resolvedChatTitle")
+                                        putExtra(Intent.EXTRA_TEXT, transcript)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(shareIntent, "Export Elzi Chat"))
+                                    }.onFailure {
+                                        onShowMessage("Unable to open share sheet")
+                                    }
+                                }
+                            },
+                        )
+                        if (!chatItem.isVault && !chatItem.isOfficialAdmin) {
+                            DropdownMenuItem(
+                                text = { Text("Report User", color = ErrorRed) },
+                                leadingIcon = { Icon(Icons.Filled.Flag, contentDescription = null, tint = ErrorRed) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    reportContext = Triple(chatItem.peerUid, resolvedChatTitle, "")
+                                },
+                            )
+                        }
                     }
+                }
+            }
+        }
+        }
+
+        // Group Description / Announcement Mode Banner
+        val groupDesc = chatItem.thread.groupDescription.orEmpty().trim()
+        AnimatedVisibility(visible = chatItem.isGroup && (groupDesc.isNotEmpty() || chatItem.thread.isAdminOnlyPosting)) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showGroupGovernanceSheet = true }
+                    .testTag("chat_group_info_banner"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = if (chatItem.thread.isAdminOnlyPosting) Icons.Filled.Campaign else Icons.Filled.Groups,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = buildString {
+                            if (chatItem.thread.isAdminOnlyPosting) append("Announcement Mode • ")
+                            append(groupDesc.ifBlank { "Only group admins can post • Tap for info" })
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        // Private Local Memo Strip when user saved a personal note for this chat
+        val savedNoteText = chatNickNote?.note.orEmpty()
+        AnimatedVisibility(visible = savedNoteText.isNotBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showNicknameDialog = true }
+                    .testTag("chat_private_note_banner"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.EditNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = savedNoteText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
@@ -520,10 +924,51 @@ fun ChatRoomScreen(
                 query = inChatSearchQuery,
                 matchCount = searchMatchIndices.size,
                 activeMatchIndex = activeSearchMatchIdx.coerceIn(0, (searchMatchIndices.size - 1).coerceAtLeast(0)),
+                activeFilter = inChatSearchFilter,
+                onFilterChange = { nextFilter ->
+                    inChatSearchFilter = nextFilter
+                    activeSearchMatchIdx = 0
+                    val q = inChatSearchQuery.trim()
+                    val firstIdx = messagesList.indexOfFirst { msg ->
+                        if (msg.deleted) false
+                        else {
+                            val matchesFilter = when (nextFilter) {
+                                "photos" -> msg.messageType == "image"
+                                "voice" -> msg.messageType == "audio"
+                                "files" -> msg.messageType == "file"
+                                "links" -> ElziMessageFormatter.extractUrls(msg.plaintext).isNotEmpty()
+                                else -> true
+                            }
+                            val matchesText = q.isEmpty() ||
+                                msg.plaintext.contains(q, ignoreCase = true) ||
+                                msg.mediaFileName.contains(q, ignoreCase = true)
+                            (q.isNotEmpty() || nextFilter != "all") && matchesFilter && matchesText
+                        }
+                    }
+                    if (firstIdx >= 0) {
+                        uiScope.launch { listState.animateScrollToItem(firstIdx + 1) }
+                    }
+                },
                 onQueryChange = { next ->
                     inChatSearchQuery = next
                     activeSearchMatchIdx = 0
-                    val firstIdx = messagesList.indexOfFirst { !it.deleted && next.isNotBlank() && it.plaintext.contains(next.trim(), ignoreCase = true) }
+                    val q = next.trim()
+                    val firstIdx = messagesList.indexOfFirst { msg ->
+                        if (msg.deleted) false
+                        else {
+                            val matchesFilter = when (inChatSearchFilter) {
+                                "photos" -> msg.messageType == "image"
+                                "voice" -> msg.messageType == "audio"
+                                "files" -> msg.messageType == "file"
+                                "links" -> ElziMessageFormatter.extractUrls(msg.plaintext).isNotEmpty()
+                                else -> true
+                            }
+                            val matchesText = q.isEmpty() ||
+                                msg.plaintext.contains(q, ignoreCase = true) ||
+                                msg.mediaFileName.contains(q, ignoreCase = true)
+                            (q.isNotEmpty() || inChatSearchFilter != "all") && matchesFilter && matchesText
+                        }
+                    }
                     if (firstIdx >= 0) {
                         uiScope.launch { listState.animateScrollToItem(firstIdx + 1) }
                     }
@@ -543,6 +988,7 @@ fun ChatRoomScreen(
                 onClose = {
                     isSearchOpen = false
                     inChatSearchQuery = ""
+                    inChatSearchFilter = "all"
                     activeSearchMatchIdx = 0
                 },
             )
@@ -672,16 +1118,38 @@ fun ChatRoomScreen(
                         }
 
                         itemsIndexed(messagesState.data, key = { _, it -> it.id }) { index, msg ->
-                            val showDateDivider = index == 0 || !ElziMessageFormatter.isSameCalendarDay(
-                                messagesState.data[index - 1].createdAtMs,
+                            val prevMsg = messagesState.data.getOrNull(index - 1)
+                            val nextMsg = messagesState.data.getOrNull(index + 1)
+                            val showDateDivider = prevMsg == null || !ElziMessageFormatter.isSameCalendarDay(
+                                prevMsg.createdAtMs,
                                 msg.createdAtMs,
                             )
+                            val nextHasDateDivider = nextMsg == null || !ElziMessageFormatter.isSameCalendarDay(
+                                msg.createdAtMs,
+                                nextMsg.createdAtMs,
+                            )
+                            val groupedWithPrev = !showDateDivider &&
+                                prevMsg != null &&
+                                !prevMsg.deleted &&
+                                !msg.deleted &&
+                                prevMsg.senderUid == msg.senderUid &&
+                                (msg.createdAtMs - prevMsg.createdAtMs) in 0L..180_000L
+                            val groupedWithNext = !nextHasDateDivider &&
+                                nextMsg != null &&
+                                !nextMsg.deleted &&
+                                !msg.deleted &&
+                                nextMsg.senderUid == msg.senderUid &&
+                                (nextMsg.createdAtMs - msg.createdAtMs) in 0L..180_000L
+                            val threadReplies = repliesByParentId[msg.id].orEmpty()
+
                             if (showDateDivider) {
                                 DateDividerPill(
                                     label = ElziMessageFormatter.formatDateHeader(msg.createdAtMs),
                                 )
                             }
                             val isOutgoing = msg.senderUid == currentUserId
+                            val isSelectionMode = selectedMessageIds.isNotEmpty()
+                            val isSelected = msg.id in selectedMessageIds
                             MessageBubble(
                                 message = msg,
                                 currentUserId = currentUserId,
@@ -693,9 +1161,37 @@ fun ChatRoomScreen(
                                 chatTheme = chatTheme,
                                 fontScale = chatFontSize.scale,
                                 searchQuery = if (isSearchOpen) inChatSearchQuery else "",
+                                isHighlighted = highlightedMessageId == msg.id,
+                                groupedWithPrev = groupedWithPrev,
+                                groupedWithNext = groupedWithNext,
+                                threadReplyCount = threadReplies.size,
+                                latestThreadReplier = threadReplies.lastOrNull()?.senderName.orEmpty(),
+                                onOpenThread = { activeThreadRootId = msg.id },
+                                selectionMode = isSelectionMode,
+                                isSelected = isSelected,
+                                onToggleSelect = {
+                                    if (!msg.deleted) {
+                                        selectedMessageIds = if (isSelected) {
+                                            selectedMessageIds - msg.id
+                                        } else {
+                                            selectedMessageIds + msg.id
+                                        }
+                                    }
+                                },
+                                isViewOnceOpened = msg.id in openedViewOnceIds,
+                                burnExpireAtMs = burnExpirations[msg.id],
+                                onRevealBurn = { sec -> BurnMessageStore.startTimer(context, msg.id, sec) },
+                                onBurnNow = { BurnMessageStore.expireNow(context, msg.id) },
                                 onImageClick = {
                                     if (msg.decryptedMediaBytes != null) {
-                                        lightboxMessage = msg
+                                        if (ElziMessageFormatter.isViewOnceCaption(msg.plaintext)) {
+                                            if (msg.id !in openedViewOnceIds) {
+                                                ViewOnceStore.markOpened(context, msg.id)
+                                                lightboxMessage = msg
+                                            }
+                                        } else {
+                                            lightboxMessage = msg
+                                        }
                                     }
                                 },
                                 onVoicePlayToggle = { onToggleVoicePlayback(msg) },
@@ -710,8 +1206,9 @@ fun ChatRoomScreen(
                                 },
                                 onReactionClick = { emoji -> onToggleReaction(msg, emoji) },
                                 onToggleChecklistItem = { itemIdx -> onToggleChecklistItem(msg, itemIdx) },
+                                onPlayTicTacToeMove = { cellIdx, symbol -> onPlayTicTacToeMove(msg, cellIdx, symbol) },
                                 onSwipeReply = {
-                                    if (!msg.deleted) {
+                                    if (!msg.deleted && !isSelectionMode) {
                                         replyTarget = ReplyContext(
                                             messageId = msg.id,
                                             senderName = msg.senderName,
@@ -723,22 +1220,37 @@ fun ChatRoomScreen(
                                     }
                                 },
                                 onQuotedReplyClick = {
-                                    val quotedSender = msg.replyToSender
-                                    val quotedSnippet = msg.replyToSnippet.orEmpty()
-                                    val targetIdx = messagesState.data.indexOfFirst { candidate ->
-                                        !candidate.deleted &&
-                                            candidate.senderName == quotedSender &&
-                                            (quotedSnippet.isNotBlank() &&
-                                                ElziMessageFormatter.formatChatListPreview(candidate.plaintext)
-                                                    .contains(quotedSnippet.take(24), ignoreCase = true))
+                                    val exactId = msg.replyToId
+                                    val targetIdx = if (!exactId.isNullOrBlank()) {
+                                        messagesState.data.indexOfFirst { it.id == exactId }
+                                    } else {
+                                        val quotedSender = msg.replyToSender
+                                        val quotedSnippet = msg.replyToSnippet.orEmpty()
+                                        messagesState.data.indexOfFirst { candidate ->
+                                            !candidate.deleted &&
+                                                candidate.senderName == quotedSender &&
+                                                (quotedSnippet.isNotBlank() &&
+                                                    ElziMessageFormatter.formatChatListPreview(candidate.plaintext)
+                                                        .contains(quotedSnippet.take(24), ignoreCase = true))
+                                        }
                                     }
                                     if (targetIdx >= 0) {
-                                        uiScope.launch { listState.animateScrollToItem(targetIdx + 1) }
+                                        val targetId = messagesState.data[targetIdx].id
+                                        uiScope.launch {
+                                            highlightedMessageId = targetId
+                                            listState.animateScrollToItem(targetIdx + 1)
+                                            kotlinx.coroutines.delay(2_200L)
+                                            if (highlightedMessageId == targetId) highlightedMessageId = null
+                                        }
                                     }
                                 },
                                 onLongPress = {
                                     if (!msg.deleted) {
-                                        actionTarget = msg
+                                        if (isSelectionMode) {
+                                            selectedMessageIds = if (isSelected) selectedMessageIds - msg.id else selectedMessageIds + msg.id
+                                        } else {
+                                            actionTarget = msg
+                                        }
                                     }
                                 },
                             )
@@ -870,6 +1382,51 @@ fun ChatRoomScreen(
             }
         }
 
+        // Active Burn-After-Reading Indicator Strip
+        AnimatedVisibility(visible = burnTimerSec > 0 && editingTarget == null && allowBurnMessages) {
+            Surface(
+                color = Color(0xFFFF6D00).copy(alpha = 0.14f),
+                border = BorderStroke(0.5.dp, Color(0xFFFF6D00).copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("burn_mode_banner"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.LocalFireDepartment,
+                        contentDescription = null,
+                        tint = Color(0xFFD84315),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Burn After Reading (${burnTimerSec}s) — self-destructs once read",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            burnTimerSec = when (burnTimerSec) {
+                                15 -> 30
+                                30 -> 60
+                                else -> 15
+                            }
+                        },
+                    ) {
+                        Text("${burnTimerSec}s", color = Color(0xFFD84315), fontWeight = FontWeight.Bold)
+                    }
+                    IconButton(onClick = { burnTimerSec = 0 }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Turn off burn timer")
+                    }
+                }
+            }
+        }
+
         // Active Reply or Edit Strip
         AnimatedVisibility(visible = replyTarget != null || editingTarget != null) {
             val activeEdit = editingTarget
@@ -954,14 +1511,34 @@ fun ChatRoomScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isSendingMedia) "Sending photo…" else "Photo ready to send",
+                            text = when {
+                                isSendingMedia -> "Sending photo…"
+                                viewOncePhoto -> "1× View-Once Photo ready"
+                                else -> "Photo ready to send"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "End-to-end encrypted",
+                            text = if (viewOncePhoto) "Self-destructs after 1 view" else "End-to-end encrypted",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (viewOncePhoto) elziColors.goldBadge else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (!isSendingMedia) {
+                        FilterChip(
+                            selected = viewOncePhoto,
+                            onClick = { viewOncePhoto = !viewOncePhoto },
+                            label = { Text("1× Once") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.LooksOne,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.testTag("toggle_view_once_photo"),
                         )
                     }
                     if (isSendingMedia) {
@@ -974,6 +1551,7 @@ fun ChatRoomScreen(
                         IconButton(onClick = {
                             pendingPhotoUri = null
                             pendingCameraBitmap = null
+                            viewOncePhoto = false
                         }) {
                             Icon(Icons.Filled.Close, contentDescription = "Remove attachment")
                         }
@@ -982,13 +1560,38 @@ fun ChatRoomScreen(
             }
         }
 
-        // Composer Bar OR Live Voice Recording Bar
+        // Composer Bar OR Live Voice Recording Bar OR Locked Announcement Banner
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 4.dp,
             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
-            if (isRecordingVoice) {
+            if (isBlockedByGroupLock) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .clickable { showGroupGovernanceSheet = true }
+                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                        .testTag("group_admin_only_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Campaign,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Only group admins can send messages • Tap for info",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            } else if (isRecordingVoice) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1054,6 +1657,50 @@ fun ChatRoomScreen(
                         .fillMaxWidth()
                         .navigationBarsPadding(),
                 ) {
+                    val slashMatches = remember(messageDraft, quickSnippets, editingTarget) {
+                        if (editingTarget == null && messageDraft.startsWith("/")) {
+                            QuickReplySnippetStore.matching(messageDraft)
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    AnimatedVisibility(visible = remainingSlowModeSec > 0 && editingTarget == null) {
+                        Surface(
+                            color = elziColors.offlineAmber.copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("slow_mode_cooldown_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Schedule,
+                                    contentDescription = null,
+                                    tint = elziColors.offlineAmber,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Slow mode active • Next message available in ${remainingSlowModeSec}s",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                    AnimatedVisibility(visible = editingTarget == null && messageDraft.startsWith("/")) {
+                        SlashSnippetsPopupBar(
+                            matches = slashMatches,
+                            onSelect = { snippet ->
+                                messageDraft = snippet.text
+                                ChatDraftStore.saveDraft(context, chatItem.thread.id, snippet.text)
+                            },
+                            onManageClick = { showManageSnippetsSheet = true },
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1139,6 +1786,38 @@ fun ChatRoomScreen(
                                     },
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Split a Bill") },
+                                    leadingIcon = { Icon(Icons.Filled.Payments, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        showCreateBillSplitSheet = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Play Tic-Tac-Toe") },
+                                    leadingIcon = { Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onSendTicTacToe()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Live Countdown") },
+                                    leadingIcon = { Icon(Icons.Filled.HourglassTop, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        showCreateCountdownSheet = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Trivia Quiz") },
+                                    leadingIcon = { Icon(Icons.Filled.Quiz, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        showCreateQuizSheet = true
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Schedule Message") },
                                     leadingIcon = { Icon(Icons.Filled.ScheduleSend, contentDescription = null, tint = elziColors.goldBadge) },
                                     onClick = {
@@ -1152,7 +1831,64 @@ fun ChatRoomScreen(
                                     onClick = {
                                         showAttachMenu = false
                                         whisperMode = !whisperMode
+                                        if (whisperMode) burnTimerSec = 0
                                     },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Quick Snippets (/)") },
+                                    leadingIcon = { Icon(Icons.Filled.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        showManageSnippetsSheet = true
+                                    },
+                                )
+                                if (allowBurnMessages) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (burnTimerSec > 0) "Burn Timer: ${burnTimerSec}s (Tap to change)"
+                                                else "Burn After Reading (15s)"
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.LocalFireDepartment,
+                                                contentDescription = null,
+                                                tint = Color(0xFFD84315),
+                                            )
+                                        },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            burnTimerSec = when (burnTimerSec) {
+                                                0 -> 15
+                                                15 -> 30
+                                                30 -> 60
+                                                else -> 0
+                                            }
+                                            if (burnTimerSec > 0) whisperMode = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (allowBurnMessages && editingTarget == null && pendingPhotoUri == null && pendingCameraBitmap == null) {
+                            IconButton(
+                                onClick = {
+                                    burnTimerSec = when (burnTimerSec) {
+                                        0 -> 15
+                                        15 -> 30
+                                        30 -> 60
+                                        else -> 0
+                                    }
+                                    if (burnTimerSec > 0) whisperMode = false
+                                },
+                                modifier = Modifier.testTag("burn_timer_toggle"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LocalFireDepartment,
+                                    contentDescription = if (burnTimerSec > 0) "Burn timer ${burnTimerSec}s" else "Toggle burn after reading timer",
+                                    tint = if (burnTimerSec > 0) Color(0xFFD84315) else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -1161,6 +1897,32 @@ fun ChatRoomScreen(
                             value = messageDraft,
                             onValueChange = { next ->
                                 if (next.length <= 3500) {
+                                    if (
+                                        personalization.enterKeySends &&
+                                        editingTarget == null &&
+                                        remainingSlowModeSec == 0 &&
+                                        next.length == messageDraft.length + 1 &&
+                                        next.endsWith("\n") &&
+                                        messageDraft.isNotBlank()
+                                    ) {
+                                        val clean = messageDraft.trim()
+                                        if (clean.isNotEmpty()) {
+                                            lastLocalSendMs = System.currentTimeMillis()
+                                            val payload = if (whisperMode) ElziMessageFormatter.encodeWhisper(clean) else clean
+                                            if (burnTimerSec > 0 && allowBurnMessages) {
+                                                onSendBurnMessage(burnTimerSec, payload, replyTarget)
+                                                burnTimerSec = 0
+                                            } else {
+                                                onSendText(payload, replyTarget)
+                                            }
+                                            messageDraft = ""
+                                            whisperMode = false
+                                            replyTarget = null
+                                            ChatDraftStore.saveDraft(context, chatItem.thread.id, "")
+                                            onTypingChanged(false)
+                                            return@OutlinedTextField
+                                        }
+                                    }
                                     messageDraft = next
                                     if (editingTarget == null) {
                                         ChatDraftStore.saveDraft(context, chatItem.thread.id, next)
@@ -1176,6 +1938,7 @@ fun ChatRoomScreen(
                                     text = when {
                                         editingTarget != null -> "Edit message…"
                                         pendingPhotoUri != null || pendingCameraBitmap != null -> "Add a caption…"
+                                        burnTimerSec > 0 -> "Burn message (${burnTimerSec}s self-destruct)…"
                                         whisperMode -> "Type a secret whisper…"
                                         else -> stringResource(R.string.hint_message_input)
                                     },
@@ -1198,7 +1961,10 @@ fun ChatRoomScreen(
                         val isEditing = editingTarget != null
 
                         if (hasContentToSend || isEditing) {
-                            val canSend = !isSendingMedia && (messageDraft.isNotBlank() || pendingPhotoUri != null || pendingCameraBitmap != null)
+                            val slowBlocked = !isEditing && remainingSlowModeSec > 0
+                            val canSend = !isSendingMedia && !slowBlocked && (messageDraft.isNotBlank() || pendingPhotoUri != null || pendingCameraBitmap != null)
+                            val sendStart = if (chatTheme == ChatMoodTheme.ROSE_SILK) elziColors.outgoingBubble else chatTheme.outgoingStart
+                            val sendEnd = if (chatTheme == ChatMoodTheme.ROSE_SILK) elziColors.outgoingBubbleEnd else chatTheme.outgoingEnd
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
@@ -1206,7 +1972,7 @@ fun ChatRoomScreen(
                                     .clip(CircleShape)
                                     .background(
                                         if (canSend) {
-                                            Brush.linearGradient(listOf(chatTheme.outgoingStart, chatTheme.outgoingEnd))
+                                            Brush.linearGradient(listOf(sendStart, sendEnd))
                                         } else {
                                             Brush.linearGradient(listOf(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surfaceVariant))
                                         }
@@ -1228,26 +1994,41 @@ fun ChatRoomScreen(
                                                     onEditMessage(editMsg.id, text)
                                                 }
                                                 uri != null -> {
+                                                    val isOnce = viewOncePhoto
                                                     pendingPhotoUri = null
+                                                    viewOncePhoto = false
                                                     replyTarget = null
                                                     messageDraft = ""
+                                                    lastLocalSendMs = System.currentTimeMillis()
                                                     ChatDraftStore.saveDraft(context, chatItem.thread.id, "")
-                                                    onSendPhotoUri(uri, text, reply)
+                                                    val finalCaption = if (isOnce) ElziMessageFormatter.encodeViewOnceCaption(text) else text
+                                                    onSendPhotoUri(uri, finalCaption, reply)
                                                 }
                                                 bmp != null -> {
+                                                    val isOnce = viewOncePhoto
                                                     pendingCameraBitmap = null
+                                                    viewOncePhoto = false
                                                     replyTarget = null
                                                     messageDraft = ""
+                                                    lastLocalSendMs = System.currentTimeMillis()
                                                     ChatDraftStore.saveDraft(context, chatItem.thread.id, "")
-                                                    onSendCameraBitmap(bmp, text, reply)
+                                                    val finalCaption = if (isOnce) ElziMessageFormatter.encodeViewOnceCaption(text) else text
+                                                    onSendCameraBitmap(bmp, finalCaption, reply)
                                                 }
                                                 text.isNotBlank() -> {
+                                                    val activeBurnSec = burnTimerSec
                                                     replyTarget = null
                                                     messageDraft = ""
                                                     whisperMode = false
+                                                    burnTimerSec = 0
+                                                    lastLocalSendMs = System.currentTimeMillis()
                                                     ChatDraftStore.saveDraft(context, chatItem.thread.id, "")
-                                                    val outgoingText = if (isWhisper) ElziMessageFormatter.encodeWhisper(text) else text
-                                                    onSendText(outgoingText, reply)
+                                                    if (activeBurnSec > 0 && allowBurnMessages) {
+                                                        onSendBurnMessage(activeBurnSec, text, reply)
+                                                    } else {
+                                                        val outgoingText = if (isWhisper) ElziMessageFormatter.encodeWhisper(text) else text
+                                                        onSendText(outgoingText, reply)
+                                                    }
                                                 }
                                             }
                                         },
@@ -1337,18 +2118,20 @@ fun ChatRoomScreen(
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Quick Emoji Reactions Row
+                // Quick Emoji Reactions Row + Expandable Full Reaction Picker
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     QuickReactions.forEach { emoji ->
                         val active = selectedMsg.reactions[currentUserId] == emoji
                         Surface(
                             modifier = Modifier
-                                .size(44.dp)
+                                .minimumInteractiveComponentSize()
+                                .size(42.dp)
                                 .clip(CircleShape)
                                 .clickable {
                                     onToggleReaction(selectedMsg, emoji)
@@ -1359,7 +2142,58 @@ fun ChatRoomScreen(
                             else MaterialTheme.colorScheme.surfaceVariant,
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Text(text = emoji, fontSize = 20.sp)
+                                Text(text = emoji, fontSize = 19.sp)
+                            }
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .clickable { showMoreReactions = !showMoreReactions }
+                            .testTag("more_reactions_button"),
+                        shape = CircleShape,
+                        color = if (showMoreReactions) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (showMoreReactions) Icons.Filled.Close else Icons.Filled.Add,
+                                contentDescription = if (showMoreReactions) "Hide extra reactions" else "More reactions",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = showMoreReactions) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ExtraReactions.forEach { emoji ->
+                            val active = selectedMsg.reactions[currentUserId] == emoji
+                            Surface(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onToggleReaction(selectedMsg, emoji)
+                                        actionTarget = null
+                                    },
+                                shape = CircleShape,
+                                color = if (active) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text = emoji, fontSize = 19.sp)
+                                }
                             }
                         }
                     }
@@ -1383,17 +2217,48 @@ fun ChatRoomScreen(
                     },
                 )
 
+                val existingThreadCount = repliesByParentId[selectedMsg.id]?.size ?: 0
+                MessageActionRow(
+                    icon = Icons.AutoMirrored.Filled.Reply,
+                    label = if (existingThreadCount > 0) "Open Thread ($existingThreadCount)" else "Start Thread",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        activeThreadRootId = selectedMsg.id
+                        actionTarget = null
+                    },
+                )
+
+                MessageActionRow(
+                    icon = Icons.Filled.Checklist,
+                    label = "Select Messages",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        selectedMessageIds = setOf(selectedMsg.id)
+                        actionTarget = null
+                    },
+                )
+
                 if (selectedMsg.plaintext.isNotBlank()) {
                     MessageActionRow(
                         icon = Icons.Filled.ContentCopy,
                         label = "Copy Text",
                         onClick = {
-                            val copyable = ElziMessageFormatter.parseWhisper(selectedMsg.plaintext)
+                            val copyable = ElziMessageFormatter.parseBurnMessage(selectedMsg.plaintext)?.let {
+                                "🔥 Self-destructing message (${it.durationSec}s)"
+                            }
+                                ?: ElziMessageFormatter.parseWhisper(selectedMsg.plaintext)
                                 ?: ElziMessageFormatter.parsePoll(selectedMsg.plaintext)?.question
                                 ?: ElziMessageFormatter.parseEvent(selectedMsg.plaintext)?.let { ev ->
                                     "${ev.title} — ${ev.dateTime}" + if (ev.location.isNotBlank()) " @ ${ev.location}" else ""
                                 }
                                 ?: ElziMessageFormatter.parseSticker(selectedMsg.plaintext)?.label
+                                ?: ElziMessageFormatter.parseBillSplit(selectedMsg.plaintext)?.let { split ->
+                                    "${split.title} — ${split.currency}${"%.2f".format(split.perPerson)}/person (${split.splitCount} people)"
+                                }
+                                ?: ElziMessageFormatter.parseCountdown(selectedMsg.plaintext)?.title
+                                ?: ElziMessageFormatter.parseQuiz(selectedMsg.plaintext)?.question
+                                ?: ElziMessageFormatter.parseViewOnceCaption(selectedMsg.plaintext)?.ifBlank { "View-Once Photo" }
+                                ?: ElziMessageFormatter.parseTicTacToe(selectedMsg.plaintext)?.let { "Tic-Tac-Toe game" }
                                 ?: ElziMessageFormatter.parseChecklist(selectedMsg.plaintext)?.let { list ->
                                     "${list.title}\n" + list.items.joinToString("\n") { "- $it" }
                                 }
@@ -1437,6 +2302,16 @@ fun ChatRoomScreen(
                 )
 
                 MessageActionRow(
+                    icon = Icons.Filled.NotificationsActive,
+                    label = "Remind Me…",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        reminderTarget = selectedMsg
+                        actionTarget = null
+                    },
+                )
+
+                MessageActionRow(
                     icon = Icons.AutoMirrored.Filled.Forward,
                     label = "Forward to Chat…",
                     onClick = {
@@ -1451,7 +2326,13 @@ fun ChatRoomScreen(
                     ElziMessageFormatter.parsePoll(selectedMsg.plaintext) == null &&
                     ElziMessageFormatter.parseChecklist(selectedMsg.plaintext) == null &&
                     ElziMessageFormatter.parseEvent(selectedMsg.plaintext) == null &&
-                    ElziMessageFormatter.parseSticker(selectedMsg.plaintext) == null
+                    ElziMessageFormatter.parseSticker(selectedMsg.plaintext) == null &&
+                    ElziMessageFormatter.parseTicTacToe(selectedMsg.plaintext) == null &&
+                    ElziMessageFormatter.parseBillSplit(selectedMsg.plaintext) == null &&
+                    ElziMessageFormatter.parseCountdown(selectedMsg.plaintext) == null &&
+                    ElziMessageFormatter.parseQuiz(selectedMsg.plaintext) == null &&
+                    ElziMessageFormatter.parseBurnMessage(selectedMsg.plaintext) == null &&
+                    !ElziMessageFormatter.isViewOnceCaption(selectedMsg.plaintext)
                 ) {
                     MessageActionRow(
                         icon = Icons.Filled.Edit,
@@ -1475,11 +2356,51 @@ fun ChatRoomScreen(
                             actionTarget = null
                         },
                     )
+                } else if (selectedMsg.senderName != OFFICIAL_ADMIN_SENDER) {
+                    MessageActionRow(
+                        icon = Icons.Filled.Flag,
+                        label = "Report Message",
+                        tint = ErrorRed,
+                        onClick = {
+                            val snippet = ElziMessageFormatter.formatChatListPreview(selectedMsg.plaintext).take(200)
+                            reportContext = Triple(
+                                selectedMsg.senderUid,
+                                selectedMsg.senderName,
+                                "Reported message: \"$snippet\"",
+                            )
+                            actionTarget = null
+                        },
+                    )
                 }
 
                 Spacer(Modifier.height(10.dp))
             }
         }
+    }
+
+    val remMsg = reminderTarget
+    if (remMsg != null) {
+        val maskedSnippet = ElziMessageFormatter.formatChatListPreview(
+            remMsg.plaintext.ifBlank { remMsg.mediaFileName.ifBlank { remMsg.messageType } }
+        )
+        ScheduleReminderSheet(
+            senderName = remMsg.senderName,
+            previewSnippet = maskedSnippet,
+            onSchedule = { note, triggerAtMs ->
+                MessageReminderStore.schedule(
+                    context = context,
+                    chatId = chatItem.thread.id,
+                    chatTitle = resolvedChatTitle,
+                    messageId = remMsg.id,
+                    senderName = remMsg.senderName,
+                    snippet = maskedSnippet,
+                    note = note,
+                    triggerAtMs = triggerAtMs,
+                )
+                onShowMessage("Reminder set — find it at the top of Chats")
+            },
+            onDismiss = { reminderTarget = null },
+        )
     }
 
     // Forward-to-Chat Picker Dialog
@@ -1533,6 +2454,89 @@ fun ChatRoomScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    if (showBulkForwardDialog && selectedMessageIds.isNotEmpty()) {
+        val batchToForward = messagesList.filter { it.id in selectedMessageIds && !it.deleted }
+        AlertDialog(
+            onDismissRequest = { showBulkForwardDialog = false },
+            icon = { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Forward ${batchToForward.size} Messages") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(allChats, key = { it.thread.id }) { targetChat ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    batchToForward.forEach { msg ->
+                                        onForwardMessage(targetChat, msg)
+                                    }
+                                    showBulkForwardDialog = false
+                                    selectedMessageIds = emptySet()
+                                    onShowMessage("Forwarded ${batchToForward.size} messages to ${targetChat.title}")
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MonogramAvatar(
+                                    name = targetChat.title,
+                                    colorIndex = targetChat.avatarColorIndex,
+                                    size = 36.dp,
+                                    isVault = targetChat.isVault,
+                                    isGroup = targetChat.isGroup,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = targetChat.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBulkForwardDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showManageSnippetsSheet) {
+        ManageQuickSnippetsSheet(
+            snippets = quickSnippets,
+            onUpsert = { trigger, text ->
+                QuickReplySnippetStore.upsert(context, trigger, text)
+                onShowMessage("Saved shortcut /${QuickReplySnippetStore.normalizeTrigger(trigger)}")
+            },
+            onDelete = { trigger ->
+                QuickReplySnippetStore.delete(context, trigger)
+                onShowMessage("Removed /$trigger")
+            },
+            onDismiss = { showManageSnippetsSheet = false },
+        )
+    }
+
+    if (showInsightsSheet) {
+        val insights = remember(messagesList, currentUserId) {
+            ElziMessageFormatter.computeChatInsights(messagesList, currentUserId)
+        }
+        ChatInsightsSheet(
+            chatTitle = resolvedChatTitle,
+            insights = insights,
+            onDismiss = { showInsightsSheet = false },
         )
     }
 
@@ -1616,6 +2620,45 @@ fun ChatRoomScreen(
         )
     }
 
+    if (showCreateBillSplitSheet) {
+        CreateBillSplitSheet(
+            onCreateBillSplit = { title, currency, amount, count ->
+                onSendBillSplit(title, currency, amount, count)
+            },
+            onDismiss = { showCreateBillSplitSheet = false },
+        )
+    }
+
+    if (showCreateCountdownSheet) {
+        CreateCountdownSheet(
+            onCreateCountdown = { title, targetMs ->
+                onSendCountdown(title, targetMs)
+            },
+            onDismiss = { showCreateCountdownSheet = false },
+        )
+    }
+
+    if (showCreateQuizSheet) {
+        CreateQuizSheet(
+            onCreateQuiz = { question, options, correctIdx ->
+                onSendQuiz(question, options, correctIdx)
+            },
+            onDismiss = { showCreateQuizSheet = false },
+        )
+    }
+
+    if (showNicknameDialog) {
+        ChatNicknameNoteDialog(
+            originalTitle = chatItem.title,
+            existing = chatNickNote,
+            onSave = { nick, note ->
+                ChatNicknameStore.save(context, chatItem.thread.id, nick, note)
+                onShowMessage("Saved nickname & note")
+            },
+            onDismiss = { showNicknameDialog = false },
+        )
+    }
+
     if (showScheduleSheet) {
         ScheduleMessageSheet(
             initialText = messageDraft,
@@ -1634,7 +2677,7 @@ fun ChatRoomScreen(
     if (showMediaHubSheet) {
         ChatMediaInfoSheet(
             chatItem = chatItem,
-            messages = messagesList,
+            messages = messagesList.filter { !ElziMessageFormatter.isViewOnceCaption(it.plaintext) },
             onStartVoiceCall = onStartVoiceCall,
             onStartVideoCall = onStartVideoCall,
             onOpenSearch = { isSearchOpen = true },
@@ -1653,6 +2696,53 @@ fun ChatRoomScreen(
         )
     }
 
+    if (showGroupGovernanceSheet && chatItem.isGroup) {
+        GroupGovernanceSheet(
+            chatItem = chatItem,
+            currentUserId = currentUserId,
+            isManisoftAdmin = isSlowModeExempt,
+            directoryProfiles = directoryProfiles,
+            onUpdateSettings = { name, color, desc, adminOnly, slowSec ->
+                onUpdateGroupSettings(name, color, desc, adminOnly, slowSec)
+                showGroupGovernanceSheet = false
+            },
+            onToggleMemberAdmin = onToggleGroupMemberAdmin,
+            onAddMembers = onAddGroupMembers,
+            onRemoveMember = onRemoveGroupMember,
+            onLeaveGroup = onLeaveGroup,
+            onDismiss = { showGroupGovernanceSheet = false },
+        )
+    }
+
+    val activeThreadRoot = activeThreadRootId?.let { rootId ->
+        messagesList.firstOrNull { it.id == rootId && !it.deleted }
+    }
+    if (activeThreadRoot != null) {
+        val threadReplies = repliesByParentId[activeThreadRoot.id].orEmpty()
+        MessageThreadSheet(
+            rootMessage = activeThreadRoot,
+            replies = threadReplies,
+            currentUserId = currentUserId,
+            remainingSlowModeSec = remainingSlowModeSec,
+            onSendThreadReply = { text ->
+                lastLocalSendMs = System.currentTimeMillis()
+                onSendText(
+                    text,
+                    ReplyContext(
+                        messageId = activeThreadRoot.id,
+                        senderName = activeThreadRoot.senderName,
+                        snippet = ElziMessageFormatter.formatChatListPreview(
+                            activeThreadRoot.plaintext.ifBlank {
+                                activeThreadRoot.mediaFileName.ifBlank { activeThreadRoot.messageType }
+                            }
+                        ).take(120),
+                    ),
+                )
+            },
+            onDismiss = { activeThreadRootId = null },
+        )
+    }
+
     if (showThemePickerSheet) {
         ChatThemePickerSheet(
             currentTheme = chatTheme,
@@ -1667,7 +2757,7 @@ fun ChatRoomScreen(
 
     if (showSafetySheet) {
         SafetyNumberSheet(
-            chatTitle = chatItem.title,
+            chatTitle = resolvedChatTitle,
             safetyNumberGroups = safetyNumberGroups,
             onDismiss = { showSafetySheet = false },
         )
@@ -1677,9 +2767,21 @@ fun ChatRoomScreen(
     if (mediaMsg != null && mediaMsg.decryptedMediaBytes != null) {
         FullScreenMediaDialog(
             imageBytes = mediaMsg.decryptedMediaBytes,
-            caption = mediaMsg.plaintext,
+            caption = ElziMessageFormatter.parseViewOnceCaption(mediaMsg.plaintext) ?: mediaMsg.plaintext,
             senderName = mediaMsg.senderName,
             onDismiss = { lightboxMessage = null },
+        )
+    }
+
+    reportContext?.let { (reportedUid, reportedName, prefill) ->
+        ReportUserDialog(
+            reportedName = reportedName,
+            initialDetails = prefill,
+            onSubmit = { reason, details ->
+                onReportUser(reportedUid, reportedName, reason, details)
+                reportContext = null
+            },
+            onDismiss = { reportContext = null },
         )
     }
 }
@@ -1722,12 +2824,26 @@ private fun MessageBubble(
     chatTheme: ChatMoodTheme,
     fontScale: Float,
     searchQuery: String,
+    isHighlighted: Boolean = false,
+    groupedWithPrev: Boolean = false,
+    groupedWithNext: Boolean = false,
+    threadReplyCount: Int = 0,
+    latestThreadReplier: String = "",
+    onOpenThread: () -> Unit = {},
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    isViewOnceOpened: Boolean,
+    burnExpireAtMs: Long?,
+    onRevealBurn: (Int) -> Unit,
+    onBurnNow: () -> Unit,
     onImageClick: () -> Unit,
     onVoicePlayToggle: () -> Unit,
     onCycleVoiceSpeed: () -> Unit,
     onFileSaveClick: () -> Unit,
     onReactionClick: (String) -> Unit,
     onToggleChecklistItem: (Int) -> Unit,
+    onPlayTicTacToeMove: (Int, String) -> Unit,
     onSwipeReply: () -> Unit,
     onQuotedReplyClick: () -> Unit,
     onLongPress: () -> Unit,
@@ -1738,6 +2854,9 @@ private fun MessageBubble(
     val swipeOffsetX = remember(message.id) { Animatable(0f) }
     var hapticFired by remember(message.id) { mutableStateOf(false) }
 
+    val viewOnceCaption = remember(message.id, message.plaintext, message.deleted) {
+        if (!message.deleted && message.messageType == "image") ElziMessageFormatter.parseViewOnceCaption(message.plaintext) else null
+    }
     val parsedPoll = remember(message.id, message.plaintext, message.deleted) {
         if (!message.deleted && message.messageType == "text") ElziMessageFormatter.parsePoll(message.plaintext) else null
     }
@@ -1762,7 +2881,7 @@ private fun MessageBubble(
             ElziMessageFormatter.parseSticker(message.plaintext)
         } else null
     }
-    val parsedWhisper = remember(message.id, message.plaintext, message.deleted) {
+    val parsedTicTacToe = remember(message.id, message.plaintext, message.deleted) {
         if (
             !message.deleted &&
             message.messageType == "text" &&
@@ -1771,24 +2890,124 @@ private fun MessageBubble(
             parsedEvent == null &&
             parsedSticker == null
         ) {
+            ElziMessageFormatter.parseTicTacToe(message.plaintext)
+        } else null
+    }
+    val parsedBillSplit = remember(message.id, message.plaintext, message.deleted) {
+        if (
+            !message.deleted &&
+            message.messageType == "text" &&
+            parsedPoll == null &&
+            parsedChecklist == null &&
+            parsedEvent == null &&
+            parsedSticker == null &&
+            parsedTicTacToe == null
+        ) {
+            ElziMessageFormatter.parseBillSplit(message.plaintext)
+        } else null
+    }
+    val parsedCountdown = remember(message.id, message.plaintext, message.deleted) {
+        if (
+            !message.deleted &&
+            message.messageType == "text" &&
+            parsedPoll == null &&
+            parsedChecklist == null &&
+            parsedEvent == null &&
+            parsedSticker == null &&
+            parsedTicTacToe == null &&
+            parsedBillSplit == null
+        ) {
+            ElziMessageFormatter.parseCountdown(message.plaintext)
+        } else null
+    }
+    val parsedQuiz = remember(message.id, message.plaintext, message.deleted) {
+        if (
+            !message.deleted &&
+            message.messageType == "text" &&
+            parsedPoll == null &&
+            parsedChecklist == null &&
+            parsedEvent == null &&
+            parsedSticker == null &&
+            parsedTicTacToe == null &&
+            parsedBillSplit == null &&
+            parsedCountdown == null
+        ) {
+            ElziMessageFormatter.parseQuiz(message.plaintext)
+        } else null
+    }
+    val parsedBurn = remember(message.id, message.plaintext, message.deleted) {
+        if (
+            !message.deleted &&
+            message.messageType == "text" &&
+            parsedPoll == null &&
+            parsedChecklist == null &&
+            parsedEvent == null &&
+            parsedSticker == null &&
+            parsedTicTacToe == null &&
+            parsedBillSplit == null &&
+            parsedCountdown == null &&
+            parsedQuiz == null
+        ) {
+            ElziMessageFormatter.parseBurnMessage(message.plaintext)
+        } else null
+    }
+    val parsedWhisper = remember(message.id, message.plaintext, message.deleted) {
+        if (
+            !message.deleted &&
+            message.messageType == "text" &&
+            parsedPoll == null &&
+            parsedChecklist == null &&
+            parsedEvent == null &&
+            parsedSticker == null &&
+            parsedTicTacToe == null &&
+            parsedBillSplit == null &&
+            parsedCountdown == null &&
+            parsedQuiz == null &&
+            parsedBurn == null
+        ) {
             ElziMessageFormatter.parseWhisper(message.plaintext)
         } else null
     }
 
+    val uiPersonalization by AppPersonalizationStore.prefs.collectAsStateWithLifecycle()
+    val cornerRadius = uiPersonalization.bubbleStyle.cornerDp.dp
     val bubbleShape = RoundedCornerShape(
-        topStart = 20.dp,
-        topEnd = 20.dp,
-        bottomStart = if (isOutgoing) 20.dp else 5.dp,
-        bottomEnd = if (isOutgoing) 5.dp else 20.dp,
+        topStart = if (!isOutgoing && groupedWithPrev) 6.dp else cornerRadius,
+        topEnd = if (isOutgoing && groupedWithPrev) 6.dp else cornerRadius,
+        bottomStart = when {
+            isOutgoing -> cornerRadius
+            groupedWithNext -> 6.dp
+            else -> 5.dp
+        },
+        bottomEnd = when {
+            !isOutgoing -> cornerRadius
+            groupedWithNext -> 6.dp
+            else -> 5.dp
+        },
     )
+    val effectiveOutgoingStart = if (chatTheme == ChatMoodTheme.ROSE_SILK) elziColors.outgoingBubble else chatTheme.outgoingStart
+    val effectiveOutgoingEnd = if (chatTheme == ChatMoodTheme.ROSE_SILK) elziColors.outgoingBubbleEnd else chatTheme.outgoingEnd
     val primaryBubbleTextColor = if (isOutgoing) Color.White else MaterialTheme.colorScheme.onSurface
     val secondaryBubbleTextColor = if (isOutgoing) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(message.id, message.deleted) {
-                if (message.deleted) return@pointerInput
+            .then(
+                if (isSelected) {
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                } else Modifier
+            )
+            .then(
+                if (selectionMode && !message.deleted) {
+                    Modifier.clickable { onToggleSelect() }
+                } else Modifier
+            )
+            .pointerInput(message.id, message.deleted, selectionMode) {
+                if (message.deleted || selectionMode) return@pointerInput
                 detectHorizontalDragGestures(
                     onHorizontalDrag = { _, dragAmount ->
                         val next = (swipeOffsetX.value + dragAmount).coerceIn(0f, 160f)
@@ -1817,6 +3036,19 @@ private fun MessageBubble(
                 )
             },
     ) {
+        if (selectionMode && !message.deleted) {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = if (isSelected) "Selected" else "Not selected",
+                tint = if (isSelected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                modifier = Modifier
+                    .align(if (isOutgoing) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 4.dp)
+                    .size(22.dp),
+            )
+        }
+
         // Subtle swipe-to-reply indicator behind bubble
         if (swipeOffsetX.value > 18f) {
             Surface(
@@ -1850,13 +3082,15 @@ private fun MessageBubble(
                     .shadow(
                         elevation = if (isOutgoing) 4.dp else 2.dp,
                         shape = bubbleShape,
-                        spotColor = if (isOutgoing) chatTheme.outgoingEnd.copy(alpha = 0.35f)
+                        spotColor = if (isOutgoing) effectiveOutgoingEnd.copy(alpha = 0.35f)
                         else Color.Black.copy(alpha = 0.08f),
                     )
                     .clip(bubbleShape)
                     .combinedClickable(
                         onClick = {
-                            if (!message.deleted) {
+                            if (selectionMode && !message.deleted) {
+                                onToggleSelect()
+                            } else if (!message.deleted) {
                                 when (message.messageType) {
                                     "image" -> if (message.decryptedMediaBytes != null) onImageClick()
                                     "audio" -> onVoicePlayToggle()
@@ -1865,7 +3099,7 @@ private fun MessageBubble(
                             }
                         },
                         onDoubleClick = {
-                            if (!message.deleted) {
+                            if (!message.deleted && !selectionMode) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onReactionClick("❤️")
                             }
@@ -1874,7 +3108,14 @@ private fun MessageBubble(
                     ),
                 shape = bubbleShape,
                 color = if (isOutgoing) Color.Transparent else elziColors.incomingBubble,
-                border = if (!isOutgoing) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                border = when {
+                    isSelected -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                    isHighlighted -> BorderStroke(2.2.dp, elziColors.goldBadge)
+                    !isOutgoing && message.senderName == OFFICIAL_ADMIN_SENDER && !message.deleted ->
+                        BorderStroke(1.5.dp, ManisoftBluePalette.RoyalBlue)
+                    !isOutgoing -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    else -> null
+                },
             ) {
                 Column(
                     modifier = Modifier
@@ -1882,7 +3123,7 @@ private fun MessageBubble(
                             if (isOutgoing) {
                                 Modifier.background(
                                     Brush.linearGradient(
-                                        listOf(chatTheme.outgoingStart, chatTheme.outgoingEnd)
+                                        listOf(effectiveOutgoingStart, effectiveOutgoingEnd)
                                     )
                                 )
                             } else {
@@ -1891,8 +3132,35 @@ private fun MessageBubble(
                         )
                         .padding(horizontal = 13.dp, vertical = 9.dp)
                 ) {
-                    // Sender label inside group chats
-                    if (isGroup && !isOutgoing && !message.deleted) {
+                    // Official Verified ELZI| • |MANI$OFT Sender Badge
+                    if (message.senderName == OFFICIAL_ADMIN_SENDER && !message.deleted) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isOutgoing) Color.White.copy(alpha = 0.22f)
+                            else ManisoftBluePalette.RoyalBlue.copy(alpha = 0.14f),
+                            modifier = Modifier.padding(bottom = 5.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Verified,
+                                    contentDescription = "Verified Official",
+                                    tint = if (isOutgoing) Color.White else ManisoftBluePalette.RoyalBlue,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = OFFICIAL_ADMIN_SENDER,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isOutgoing) Color.White else ManisoftBluePalette.RoyalBlue,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                        }
+                    } else if (isGroup && !isOutgoing && !message.deleted && !groupedWithPrev) {
+                        // Sender label inside group chats (hidden on consecutive grouped follow-ups)
                         Text(
                             text = message.senderName,
                             style = MaterialTheme.typography.labelMedium,
@@ -1969,28 +3237,39 @@ private fun MessageBubble(
                     if (!message.deleted) {
                         when (message.messageType) {
                             "image" -> {
-                                val imgBytes = message.decryptedMediaBytes
-                                if (imgBytes != null) {
-                                    val bitmap = remember(message.id, imgBytes.size) {
-                                        BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.size)
-                                    }
-                                    if (bitmap != null) {
-                                        val ratio = if (message.mediaWidth > 0 && message.mediaHeight > 0) {
-                                            (message.mediaWidth.toFloat() / message.mediaHeight.toFloat()).coerceIn(0.65f, 1.75f)
-                                        } else {
-                                            1.25f
+                                if (viewOnceCaption != null) {
+                                    ViewOncePhotoCard(
+                                        caption = viewOnceCaption,
+                                        alreadyOpened = isViewOnceOpened,
+                                        isOutgoing = isOutgoing,
+                                        primaryTextColor = primaryBubbleTextColor,
+                                        secondaryTextColor = secondaryBubbleTextColor,
+                                        onOpenOnce = onImageClick,
+                                    )
+                                } else {
+                                    val imgBytes = message.decryptedMediaBytes
+                                    if (imgBytes != null) {
+                                        val bitmap = remember(message.id, imgBytes.size) {
+                                            BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.size)
                                         }
-                                        Image(
-                                            bitmap = bitmap.asImageBitmap(),
-                                            contentDescription = message.plaintext.ifBlank { "Photo" },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .aspectRatio(ratio)
-                                                .clip(RoundedCornerShape(14.dp)),
-                                            contentScale = ContentScale.Crop,
-                                        )
-                                        if (message.plaintext.isNotBlank()) {
-                                            Spacer(Modifier.height(8.dp))
+                                        if (bitmap != null) {
+                                            val ratio = if (message.mediaWidth > 0 && message.mediaHeight > 0) {
+                                                (message.mediaWidth.toFloat() / message.mediaHeight.toFloat()).coerceIn(0.65f, 1.75f)
+                                            } else {
+                                                1.25f
+                                            }
+                                            Image(
+                                                bitmap = bitmap.asImageBitmap(),
+                                                contentDescription = message.plaintext.ifBlank { "Photo" },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(ratio)
+                                                    .clip(RoundedCornerShape(14.dp)),
+                                                contentScale = ContentScale.Crop,
+                                            )
+                                            if (message.plaintext.isNotBlank()) {
+                                                Spacer(Modifier.height(8.dp))
+                                            }
                                         }
                                     }
                                 }
@@ -2181,6 +3460,68 @@ private fun MessageBubble(
                             )
                         }
 
+                        parsedTicTacToe != null -> {
+                            EncryptedTicTacToeCard(
+                                game = parsedTicTacToe,
+                                reactions = message.reactions,
+                                currentUserId = currentUserId,
+                                isVault = isVault,
+                                isOutgoing = isOutgoing,
+                                primaryTextColor = primaryBubbleTextColor,
+                                secondaryTextColor = secondaryBubbleTextColor,
+                                onPlayMove = onPlayTicTacToeMove,
+                            )
+                        }
+
+                        parsedBillSplit != null -> {
+                            EncryptedBillSplitCard(
+                                split = parsedBillSplit,
+                                reactions = message.reactions,
+                                currentUserId = currentUserId,
+                                isOutgoing = isOutgoing,
+                                primaryTextColor = primaryBubbleTextColor,
+                                secondaryTextColor = secondaryBubbleTextColor,
+                                onTogglePaid = { onReactionClick(ElziMessageFormatter.billPaidToken()) },
+                            )
+                        }
+
+                        parsedCountdown != null -> {
+                            EncryptedCountdownCard(
+                                countdown = parsedCountdown,
+                                reactions = message.reactions,
+                                currentUserId = currentUserId,
+                                isOutgoing = isOutgoing,
+                                primaryTextColor = primaryBubbleTextColor,
+                                secondaryTextColor = secondaryBubbleTextColor,
+                                onToggleHype = { onReactionClick(ElziMessageFormatter.hypeToken()) },
+                            )
+                        }
+
+                        parsedQuiz != null -> {
+                            EncryptedQuizCard(
+                                quiz = parsedQuiz,
+                                reactions = message.reactions,
+                                currentUserId = currentUserId,
+                                isOutgoing = isOutgoing,
+                                primaryTextColor = primaryBubbleTextColor,
+                                secondaryTextColor = secondaryBubbleTextColor,
+                                onSelectAnswer = { idx -> onReactionClick(ElziMessageFormatter.quizAnswerToken(idx)) },
+                            )
+                        }
+
+                        parsedBurn != null -> {
+                            BurnAfterReadingCard(
+                                messageId = message.id,
+                                burn = parsedBurn,
+                                isOutgoing = isOutgoing,
+                                expireAtMs = burnExpireAtMs,
+                                primaryTextColor = primaryBubbleTextColor,
+                                secondaryTextColor = secondaryBubbleTextColor,
+                                onReveal = { onRevealBurn(parsedBurn.durationSec) },
+                                onBurnNow = onBurnNow,
+                            )
+                        }
+
                         parsedWhisper != null -> {
                             WhisperMessageCard(
                                 secretText = parsedWhisper,
@@ -2194,7 +3535,7 @@ private fun MessageBubble(
 
                         message.deleted ||
                             message.messageType == "text" ||
-                            (message.messageType == "image" && message.plaintext.isNotBlank()) -> {
+                            (message.messageType == "image" && message.plaintext.isNotBlank() && viewOnceCaption == null) -> {
                             val scaledBodyStyle = MaterialTheme.typography.bodyLarge.copy(
                                 fontSize = (16f * fontScale).sp,
                                 lineHeight = (22f * fontScale).sp,
@@ -2303,6 +3644,15 @@ private fun MessageBubble(
                         }
                     }
                 }
+            }
+            if (!message.deleted && threadReplyCount > 0) {
+                ThreadReplyPill(
+                    replyCount = threadReplyCount,
+                    latestReplier = latestThreadReplier,
+                    isOutgoing = isOutgoing,
+                    onClick = onOpenThread,
+                    modifier = Modifier.testTag("thread_pill_${message.id}"),
+                )
             }
         }
     }

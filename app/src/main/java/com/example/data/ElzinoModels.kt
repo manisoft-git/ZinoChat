@@ -13,6 +13,15 @@ sealed interface UiState<out T> {
 }
 
 const val DEFAULT_SECRET_PIN = "\$\$manisoft11"
+const val OFFICIAL_ADMIN_SENDER = "ELZI| • |MANI\$OFT"
+const val MANISOFT_ADMIN_EMAIL = "manifestsubeno@gmail.com"
+
+fun sanitizeLegacyBrandText(raw: String): String {
+    if (raw.isBlank()) return raw
+    return raw
+        .replace(Regex("Elo\\s*Zino", RegexOption.IGNORE_CASE), "Elzi")
+        .replace(Regex("Elzino", RegexOption.IGNORE_CASE), "Elzi")
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -82,6 +91,10 @@ data class ChatThread(
     val chatType: String = "direct", // "direct", "vault", "group"
     val groupName: String? = null,
     val groupColor: Long? = null,
+    val groupDescription: String? = null,
+    val adminUids: List<String>? = null,
+    val adminOnlyPosting: Boolean? = null,
+    val groupSlowModeSeconds: Long? = null,
     val encryptedGroupKeys: Map<String, String>? = null,
     val disappearingSeconds: Long = 0L,
     val typingUid: String? = null,
@@ -97,6 +110,15 @@ data class ChatThread(
 ) {
     val typingAtMs: Long? get() = typingAt?.toDate()?.time
     val lastMessageAtMs: Long get() = (lastMessageAt ?: updatedAt ?: createdAt)?.toDate()?.time ?: 0L
+    val effectiveAdminUids: List<String>
+        get() {
+            val cleaned = adminUids.orEmpty().filter { it.isNotBlank() }
+            return if (cleaned.isNotEmpty()) cleaned else listOfNotNull(creatorUid.takeIf { it.isNotBlank() })
+        }
+    val isAdminOnlyPosting: Boolean get() = chatType == "group" && adminOnlyPosting == true
+    val effectiveGroupSlowModeSeconds: Long get() = if (chatType == "group") (groupSlowModeSeconds ?: 0L) else 0L
+    fun isUserGroupAdmin(uid: String): Boolean =
+        chatType == "group" && uid.isNotBlank() && (uid == creatorUid || uid in effectiveAdminUids)
 }
 
 @Keep
@@ -199,6 +221,7 @@ data class DecryptedMessage(
     val pendingSync: Boolean,
     val encryptedVerified: Boolean,
     val createdAtMs: Long,
+    val replyToId: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -229,6 +252,106 @@ data class DecryptedMessage(
     }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class UserReport(
+    @DocumentId val id: String = "",
+    val reporterUid: String = "",
+    val reporterName: String = "",
+    val reportedUid: String = "",
+    val reportedName: String = "",
+    val chatId: String? = null,
+    val reason: String = "",
+    val details: String = "",
+    val status: String = "open", // "open", "resolved", "dismissed"
+    val adminNote: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
+}
+
+enum class AppLifecycleGateState {
+    ACTIVE,
+    OUTDATED_WARNING,
+    VERSION_BLOCKED,
+    KILL_SWITCHED,
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PlatformConfig(
+    @DocumentId val id: String = "global",
+    val bannerText: String = "",
+    val bannerSeverity: String = "info", // "info" or "alert"
+    val allowStories: Boolean = true,
+    val allowCalls: Boolean = true,
+    val allowBurnMessages: Boolean = true,
+    val allowBroadcasts: Boolean = true,
+    val maintenanceMode: Boolean = false,
+    val suspendedUids: List<String> = emptyList(),
+    val slowModeSeconds: Long = 0L,
+    val latestVersionCode: Long = 1L,
+    val minRequiredVersionCode: Long = 1L,
+    val updateWarningMessage: String = "",
+    val updateUrl: String = "",
+    val appKillSwitch: Boolean = false,
+    val killSwitchMessage: String = "",
+    val updatedBy: String = OFFICIAL_ADMIN_SENDER,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val updatedAtMs: Long get() = updatedAt?.toDate()?.time ?: 0L
+
+    fun evaluateLifecycleGate(
+        installedVersionCode: Int,
+        isOwnerAdmin: Boolean,
+    ): AppLifecycleGateState {
+        if (isOwnerAdmin) return AppLifecycleGateState.ACTIVE
+        if (appKillSwitch) return AppLifecycleGateState.KILL_SWITCHED
+        if (minRequiredVersionCode > 1L && installedVersionCode.toLong() < minRequiredVersionCode) {
+            return AppLifecycleGateState.VERSION_BLOCKED
+        }
+        if (latestVersionCode > 1L && installedVersionCode.toLong() < latestVersionCode) {
+            return AppLifecycleGateState.OUTDATED_WARNING
+        }
+        return AppLifecycleGateState.ACTIVE
+    }
+
+    val safeHttpsUpdateUrl: String?
+        get() {
+            val clean = updateUrl.trim()
+            return if (clean.startsWith("https://", ignoreCase = true) && clean.length <= 300) clean else null
+        }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AdminAuditEvent(
+    @DocumentId val id: String = "",
+    val action: String = "",
+    val category: String = "moderation", // "moderation", "comms", "controls"
+    val severity: String = "info", // "info", "warning", "critical"
+    val actorUid: String = "",
+    val actorName: String = OFFICIAL_ADMIN_SENDER,
+    val targetLabel: String = "",
+    val summary: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+) {
+    val createdAtMs: Long get() = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+}
+
+data class GlobalSearchMatch(
+    val chatId: String,
+    val chatTitle: String,
+    val messageId: String,
+    val senderName: String,
+    val snippet: String,
+    val createdAtMs: Long,
+    val avatarColorIndex: Int,
+    val isGroup: Boolean,
+    val isVault: Boolean,
+)
+
 data class ChatListItem(
     val thread: ChatThread,
     val title: String,
@@ -243,6 +366,7 @@ data class ChatListItem(
     val typingLabel: String?,
     val disappearingSeconds: Long,
     val avatarColorIndex: Int,
+    val isOfficialAdmin: Boolean = false,
 )
 
 data class RawCipherRecord(

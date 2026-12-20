@@ -68,6 +68,10 @@
         "chatType": { "type": "string", "enum": ["direct", "vault", "group"] },
         "groupName": { "type": "string" },
         "groupColor": { "type": "integer" },
+        "groupDescription": { "type": "string", "description": "Optional group description or rules notice (up to 300 chars)." },
+        "adminUids": { "type": "array", "items": { "type": "string" }, "description": "UIDs with group admin privileges (defaults to creatorUid)." },
+        "adminOnlyPosting": { "type": "boolean", "description": "When true, only group admins (or Mani$oft owner admin) can send messages in this group." },
+        "groupSlowModeSeconds": { "type": "integer", "enum": [0, 5, 15, 30, 60], "description": "Optional per-group slow-mode cooldown in seconds." },
         "encryptedGroupKeys": { "type": "object" },
         "disappearingSeconds": { "type": "integer" },
         "typingUid": { "type": "string" },
@@ -153,6 +157,66 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
       },
       "required": ["participantUids", "callerUid", "calleeUid", "callerName", "calleeName", "callType", "status", "durationSec", "createdAt", "updatedAt"]
+    },
+    "UserReport": {
+      "title": "UserReport",
+      "description": "User safety report submitted against another user or message, reviewed in the Mani$oft Executive Command Center.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string" },
+        "reporterName": { "type": "string" },
+        "reportedUid": { "type": "string" },
+        "reportedName": { "type": "string" },
+        "chatId": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "adminNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "reporterName", "reportedUid", "reportedName", "reason", "details", "status", "createdAt", "updatedAt"]
+    },
+    "PlatformConfig": {
+      "title": "PlatformConfig",
+      "description": "Live global feature flags, maintenance mode, and real-time ELZI| • |MANI$OFT announcement banner controlled exclusively by the owner Command Center.",
+      "type": "object",
+      "properties": {
+        "bannerText": { "type": "string" },
+        "bannerSeverity": { "type": "string", "enum": ["info", "alert"] },
+        "allowStories": { "type": "boolean" },
+        "allowCalls": { "type": "boolean" },
+        "allowBurnMessages": { "type": "boolean" },
+        "allowBroadcasts": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "suspendedUids": { "type": "array", "items": { "type": "string" } },
+        "slowModeSeconds": { "type": "integer", "enum": [0, 5, 15, 30, 60] },
+        "latestVersionCode": { "type": "integer" },
+        "minRequiredVersionCode": { "type": "integer" },
+        "updateWarningMessage": { "type": "string" },
+        "updateUrl": { "type": "string" },
+        "appKillSwitch": { "type": "boolean" },
+        "killSwitchMessage": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bannerText", "bannerSeverity", "allowStories", "allowCalls", "allowBurnMessages", "allowBroadcasts", "maintenanceMode", "updatedBy", "updatedAt"]
+    },
+    "AdminAuditEvent": {
+      "title": "AdminAuditEvent",
+      "description": "Immutable owner governance audit log recording moderation actions, official comms, and platform control changes.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string" },
+        "category": { "type": "string", "enum": ["moderation", "comms", "controls"] },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "targetLabel": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "category", "severity", "actorUid", "actorName", "targetLabel", "summary", "createdAt"]
     }
   },
   "firestore": {
@@ -183,6 +247,18 @@
     "/calls/{callId}": {
       "schema": { "$ref": "#/entities/CallSession" },
       "description": "Participant-isolated voice and video call signaling."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/UserReport" },
+      "description": "User-submitted safety reports triaged by Mani$oft admin."
+    },
+    "/platform_config/{configId}": {
+      "schema": { "$ref": "#/entities/PlatformConfig" },
+      "description": "Singleton global platform configuration and live announcement banner."
+    },
+    "/admin_audit_logs/{eventId}": {
+      "schema": { "$ref": "#/entities/AdminAuditEvent" },
+      "description": "Immutable owner-only governance audit trail."
     }
   }
 }

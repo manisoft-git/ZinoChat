@@ -5,18 +5,33 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.graphics.Color
 import com.example.auth.isSha1ConfigError
 import com.example.crypto.ElziCryptoManager
+import com.example.data.AdminAuditEvent
 import com.example.data.AppAppearanceMode
 import com.example.data.AppAppearanceStore
+import com.example.data.BurnMessageStore
 import com.example.data.ChatDraftStore
+import com.example.data.ChatFolder
+import com.example.data.ChatFolderStore
 import com.example.data.ChatFontScaleStore
 import com.example.data.ChatFontSize
 import com.example.data.ChatLockStore
 import com.example.data.ChatMoodTheme
+import com.example.data.ChatNicknameStore
+import com.example.data.ChatReadCursorStore
 import com.example.data.ChatThemeStore
+import com.example.data.DecryptedMessage
 import com.example.data.ElziMessageFormatter
 import com.example.data.ElziStickerCatalog
+import com.example.data.GhostPrivacyStore
+import com.example.data.GlobalSearchMatch
+import com.example.data.MessageReminderStore
+import com.example.data.OFFICIAL_ADMIN_SENDER
 import com.example.data.PinnedMessageStore
+import com.example.data.PlatformConfig
+import com.example.data.QuickReplySnippetStore
 import com.example.data.ScheduledMessageStore
+import com.example.data.ViewOnceStore
+import com.example.data.sanitizeLegacyBrandText
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -364,4 +379,615 @@ class ElziCryptoTest {
         ScheduledMessageStore.remove(context, futureItem.id)
         assertTrue(ScheduledMessageStore.forChat("dm_1").isEmpty())
     }
+
+    @Test
+    fun `live encrypted tic tac toe tracks turns, wins, draws, and internal reaction keys`() {
+        val phoneA = newManager()
+        val phoneB = newManager()
+        val keyA = phoneA.deriveChatSessionKey("dm_game", listOf("alice", "bob"))
+        val keyB = phoneB.deriveChatSessionKey("dm_game", listOf("bob", "alice"))
+
+        val encoded = ElziMessageFormatter.encodeTicTacToe("alice", "Alice")
+        val encrypted = phoneA.encryptText(encoded, keyA)
+        val decrypted = phoneB.decryptText(encrypted.ciphertextBase64, encrypted.ivBase64, keyB)!!
+        val game = ElziMessageFormatter.parseTicTacToe(decrypted)!!
+        assertEquals("alice", game.creatorUid)
+        assertEquals("Alice", game.creatorName)
+        assertTrue(ElziMessageFormatter.formatChatListPreview(decrypted).contains("Tic-Tac-Toe"))
+
+        // Initial turn is X
+        val startState = ElziMessageFormatter.evaluateTicTacToe(emptyMap())
+        assertEquals("X", startState.nextSymbol)
+        assertNull(startState.winnerSymbol)
+        assertFalse(startState.isDraw)
+
+        // X wins top row (0, 1, 2)
+        val winReactions = mapOf(
+            ElziMessageFormatter.ticTacToeCellKey(0) to "X:alice",
+            ElziMessageFormatter.ticTacToeCellKey(3) to "O:bob",
+            ElziMessageFormatter.ticTacToeCellKey(1) to "X:alice",
+            ElziMessageFormatter.ticTacToeCellKey(4) to "O:bob",
+            ElziMessageFormatter.ticTacToeCellKey(2) to "X:alice",
+        )
+        val winState = ElziMessageFormatter.evaluateTicTacToe(winReactions)
+        assertEquals("X", winState.winnerSymbol)
+        assertEquals(setOf(0, 1, 2), winState.winningCells)
+        assertFalse(winState.isDraw)
+        assertTrue(ElziMessageFormatter.isInternalReactionEntry(ElziMessageFormatter.ticTacToeCellKey(0), "X:alice"))
+
+        // Draw board
+        val drawReactions = mapOf(
+            "ttt_0" to "X:a", "ttt_1" to "O:b", "ttt_2" to "X:a",
+            "ttt_3" to "X:a", "ttt_4" to "O:b", "ttt_5" to "O:b",
+            "ttt_6" to "O:b", "ttt_7" to "X:a", "ttt_8" to "X:a",
+        )
+        val drawState = ElziMessageFormatter.evaluateTicTacToe(drawReactions)
+        assertNull(drawState.winnerSymbol)
+        assertTrue(drawState.isDraw)
+    }
+
+    @Test
+    fun `encrypted bill split, chat transcript export, and chat folder archive store work end to end`() {
+        val encoded = ElziMessageFormatter.encodeBillSplit("Friday Pizza", "$", 90.0, 3)
+        val split = ElziMessageFormatter.parseBillSplit(encoded)!!
+        assertEquals("Friday Pizza", split.title)
+        assertEquals("$", split.currency)
+        assertEquals(90.0, split.totalAmount, 0.001)
+        assertEquals(3, split.splitCount)
+        assertEquals(30.0, split.perPerson, 0.001)
+        assertTrue(ElziMessageFormatter.formatChatListPreview(encoded).contains("Friday Pizza"))
+
+        val paidToken = ElziMessageFormatter.billPaidToken()
+        assertTrue(ElziMessageFormatter.isInternalReactionEntry("u1", paidToken))
+        val paidUids = ElziMessageFormatter.extractPaidUids(mapOf("u1" to paidToken, "u2" to "❤️", "u3" to paidToken))
+        assertEquals(setOf("u1", "u3"), paidUids)
+
+        // Export chat transcript excludes deleted messages and formats text + polls cleanly
+        val msg1 = DecryptedMessage(
+            id = "m1", chatId = "dm_1", senderUid = "u1", senderName = "Alice",
+            messageType = "text", plaintext = "Hello *Elzi*!", decryptedMediaBytes = null,
+            mediaWidth = 0, mediaHeight = 0, mediaMimeType = "", mediaFileName = "",
+            mediaDurationSec = 0, replyToSender = null, replyToSnippet = null,
+            reactions = emptyMap(), edited = false, forwarded = false, readBy = emptyList(),
+            deleted = false, pendingSync = false, encryptedVerified = true, createdAtMs = 1_700_000_000_000L,
+        )
+        val msgDeleted = msg1.copy(id = "m2", plaintext = "Should not export", deleted = true)
+        val msgPoll = msg1.copy(
+            id = "m3",
+            senderName = "Bob",
+            plaintext = ElziMessageFormatter.encodePoll("Dinner?", listOf("Tacos", "Sushi")),
+        )
+        val transcript = ElziMessageFormatter.formatExportTranscript("Alice & Bob", listOf(msg1, msgDeleted, msgPoll))
+        assertTrue(transcript.contains("Alice & Bob"))
+        assertTrue(transcript.contains("Alice: Hello Elzi!"))
+        assertTrue(transcript.contains("Poll: Dinner?"))
+        assertFalse(transcript.contains("Should not export"))
+
+        // Custom Chat Folders + Archive persistence
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ChatFolderStore.init(context)
+        ChatFolderStore.assignFolder(context, "dm_vip", ChatFolder.VIP)
+        ChatFolderStore.setArchived(context, "dm_old", true)
+        assertEquals(ChatFolder.VIP, ChatFolderStore.folders.value["dm_vip"])
+        assertTrue("dm_old" in ChatFolderStore.archivedIds.value)
+
+        ChatFolderStore.init(context)
+        assertEquals(ChatFolder.VIP, ChatFolderStore.folders.value["dm_vip"])
+        assertTrue("dm_old" in ChatFolderStore.archivedIds.value)
+
+        ChatFolderStore.assignFolder(context, "dm_vip", null)
+        ChatFolderStore.setArchived(context, "dm_old", false)
+        assertNull(ChatFolderStore.folders.value["dm_vip"])
+        assertFalse("dm_old" in ChatFolderStore.archivedIds.value)
+    }
+
+    @Test
+    fun `encrypted countdown, trivia quiz, view-once, nicknames, unread cursors, and brand sanitizer work cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // Encrypted Countdown + Hype
+        val futureEpoch = System.currentTimeMillis() + 3_600_000L
+        val encodedCountdown = ElziMessageFormatter.encodeCountdown("Elzi Launch Party", futureEpoch)
+        val countdown = ElziMessageFormatter.parseCountdown(encodedCountdown)!!
+        assertEquals("Elzi Launch Party", countdown.title)
+        assertEquals(futureEpoch, countdown.targetEpochMs)
+        assertTrue(ElziMessageFormatter.formatChatListPreview(encodedCountdown).contains("Countdown: Elzi Launch Party"))
+        val hypeToken = ElziMessageFormatter.hypeToken()
+        assertTrue(ElziMessageFormatter.isInternalReactionEntry("u1", hypeToken))
+        assertEquals(setOf("u1"), ElziMessageFormatter.extractHypeUids(mapOf("u1" to hypeToken, "u2" to "❤️")))
+
+        // Encrypted Trivia Quiz
+        val encodedQuiz = ElziMessageFormatter.encodeQuiz("Fastest messenger?", listOf("Elzi", "Other"), 0)
+        val quiz = ElziMessageFormatter.parseQuiz(encodedQuiz)!!
+        assertEquals("Fastest messenger?", quiz.question)
+        assertEquals(0, quiz.correctIndex)
+        assertTrue(ElziMessageFormatter.formatChatListPreview(encodedQuiz).contains("Quiz: Fastest messenger?"))
+        val quizToken = ElziMessageFormatter.quizAnswerToken(0)
+        assertTrue(ElziMessageFormatter.isInternalReactionEntry("u1", quizToken))
+        assertEquals(mapOf("u1" to 0), ElziMessageFormatter.extractQuizAnswers(mapOf("u1" to quizToken), 2))
+
+        // View-Once Photo + Local Store
+        val voCaption = ElziMessageFormatter.encodeViewOnceCaption("Secret note")
+        assertTrue(ElziMessageFormatter.isViewOnceCaption(voCaption))
+        assertEquals("Secret note", ElziMessageFormatter.parseViewOnceCaption(voCaption))
+        ViewOnceStore.init(context)
+        assertFalse(ViewOnceStore.isOpened("msg_vo_1"))
+        ViewOnceStore.markOpened(context, "msg_vo_1")
+        assertTrue(ViewOnceStore.isOpened("msg_vo_1"))
+
+        // Private Contact Nicknames & Memo Notes
+        ChatNicknameStore.init(context)
+        ChatNicknameStore.save(context, "dm_bestie", "Bestie", "Prefers voice notes")
+        assertEquals("Bestie", ChatNicknameStore.resolveTitle("dm_bestie", "Original Name"))
+        assertEquals("Prefers voice notes", ChatNicknameStore.entries.value["dm_bestie"]?.note)
+        ChatNicknameStore.save(context, "dm_bestie", "", "")
+        assertEquals("Original Name", ChatNicknameStore.resolveTitle("dm_bestie", "Original Name"))
+
+        // Unread Indicator Cursor Store
+        ChatReadCursorStore.init(context)
+        assertTrue(
+            ChatReadCursorStore.hasUnread(
+                chatId = "dm_unread_1",
+                lastSenderUid = "peer_uid",
+                lastMessageAtMs = 5000L,
+                currentUserId = "me_uid",
+            )
+        )
+        assertFalse(
+            ChatReadCursorStore.hasUnread(
+                chatId = "dm_unread_1",
+                lastSenderUid = "me_uid",
+                lastMessageAtMs = 5000L,
+                currentUserId = "me_uid",
+            )
+        )
+        ChatReadCursorStore.markRead(context, "dm_unread_1", 6000L)
+        assertFalse(
+            ChatReadCursorStore.hasUnread(
+                chatId = "dm_unread_1",
+                lastSenderUid = "peer_uid",
+                lastMessageAtMs = 5000L,
+                currentUserId = "me_uid",
+            )
+        )
+
+        // Official Sender Constant & Legacy Brand Sanitization
+        assertEquals("ELZI| • |MANI\$OFT", OFFICIAL_ADMIN_SENDER)
+        assertEquals("Hey there! I am using Elzi.", sanitizeLegacyBrandText("Hey there! I am using Elzino."))
+        assertEquals("Welcome to Elzi!", sanitizeLegacyBrandText("Welcome to Elo Zino!"))
+    }
+
+    @Test
+    fun `burn-after-reading codec, persistent timer store, preview masking, and platform config defaults work cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // Burn-After-Reading encode/parse & clamping
+        val encodedBurn = ElziMessageFormatter.encodeBurnMessage(30, "Top secret Wi-Fi pass: pink-elzi-99")
+        val parsedBurn = ElziMessageFormatter.parseBurnMessage(encodedBurn)!!
+        assertEquals(30, parsedBurn.durationSec)
+        assertEquals("Top secret Wi-Fi pass: pink-elzi-99", parsedBurn.secretText)
+
+        // Masking in chat list preview & transcript export
+        val preview = ElziMessageFormatter.formatChatListPreview(encodedBurn)
+        assertTrue(preview.contains("Self-destructing message (30s)"))
+        assertFalse(preview.contains("pink-elzi-99"))
+
+        val burnMsg = DecryptedMessage(
+            id = "burn_1", chatId = "dm_1", senderUid = "u1", senderName = "Alice",
+            messageType = "text", plaintext = encodedBurn, decryptedMediaBytes = null,
+            mediaWidth = 0, mediaHeight = 0, mediaMimeType = "", mediaFileName = "",
+            mediaDurationSec = 0, replyToSender = null, replyToSnippet = null,
+            reactions = emptyMap(), edited = false, forwarded = false, readBy = emptyList(),
+            deleted = false, pendingSync = false, encryptedVerified = true, createdAtMs = 1_700_000_000_000L,
+        )
+        val transcript = ElziMessageFormatter.formatExportTranscript("Secret Chat", listOf(burnMsg))
+        assertFalse(transcript.contains("pink-elzi-99"))
+
+        // Persistent BurnMessageStore lifecycle
+        BurnMessageStore.init(context)
+        assertNull(BurnMessageStore.getExpireAt("burn_msg_42"))
+        val expireAt = BurnMessageStore.startTimer(context, "burn_msg_42", 15)
+        assertTrue(expireAt > System.currentTimeMillis())
+        // Subsequent startTimer returns same expiry without extending
+        assertEquals(expireAt, BurnMessageStore.startTimer(context, "burn_msg_42", 60))
+        // Persists across re-init
+        BurnMessageStore.init(context)
+        assertEquals(expireAt, BurnMessageStore.getExpireAt("burn_msg_42"))
+        // Manual instant burn sets expiry in the past and persists across restarts
+        BurnMessageStore.expireNow(context, "burn_msg_42")
+        val burnedTs = BurnMessageStore.getExpireAt("burn_msg_42")!!
+        assertTrue(burnedTs > 0L && burnedTs <= System.currentTimeMillis())
+        BurnMessageStore.init(context)
+        assertEquals(burnedTs, BurnMessageStore.getExpireAt("burn_msg_42"))
+
+        // PlatformConfig defaults
+        val defaults = PlatformConfig()
+        assertTrue(defaults.allowBurnMessages)
+        assertTrue(defaults.allowStories)
+        assertTrue(defaults.allowCalls)
+        assertTrue(defaults.allowBroadcasts)
+        assertFalse(defaults.maintenanceMode)
+        assertEquals("", defaults.bannerText)
+    }
+
+    @Test
+    fun `message reminders store lifecycle, global search match, and admin audit event work cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val now = System.currentTimeMillis()
+
+        MessageReminderStore.init(context)
+        val created = MessageReminderStore.schedule(
+            context = context,
+            chatId = "dm_alice_bob",
+            chatTitle = "Alice",
+            messageId = "msg_rem_1",
+            senderName = "Alice",
+            snippet = "Don't forget the gate code",
+            note = "Reply before 5pm",
+            triggerAtMs = now - 5_000L, // already due
+        )
+        assertEquals(1, MessageReminderStore.dueCount(now))
+        assertEquals("Reply before 5pm", MessageReminderStore.reminders.value.first().note)
+
+        // Persists across app restart
+        MessageReminderStore.init(context)
+        assertTrue(MessageReminderStore.reminders.value.any { it.id == created.id })
+
+        // Snooze pushes reminder into the future
+        MessageReminderStore.snooze(context, created.id, 30L * 60_000L)
+        assertEquals(0, MessageReminderStore.dueCount(now))
+
+        // Complete removes reminder cleanly
+        MessageReminderStore.complete(context, created.id)
+        assertFalse(MessageReminderStore.reminders.value.any { it.id == created.id })
+
+        // GlobalSearchMatch & AdminAuditEvent models
+        val match = GlobalSearchMatch(
+            chatId = "dm_1",
+            chatTitle = "Alice",
+            messageId = "msg_1",
+            senderName = "Alice",
+            snippet = "Gate code is 4412",
+            createdAtMs = now,
+            avatarColorIndex = 1,
+            isGroup = false,
+            isVault = false,
+        )
+        assertEquals("msg_1", match.messageId)
+
+        val audit = AdminAuditEvent(
+            id = "evt_1",
+            action = "UPDATE_PLATFORM_CONFIG",
+            category = "controls",
+            severity = "info",
+            actorUid = "owner_1",
+            actorName = OFFICIAL_ADMIN_SENDER,
+            targetLabel = "Global Config",
+            summary = "Updated banner",
+        )
+        assertEquals(OFFICIAL_ADMIN_SENDER, audit.actorName)
+        assertEquals("controls", audit.category)
+    }
+
+    @Test
+    fun `quick reply slash snippets store persists custom triggers and platformConfig tracks suspended users`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        QuickReplySnippetStore.init(context)
+        assertTrue(QuickReplySnippetStore.matching("/om").any { it.trigger == "omw" })
+        assertTrue(QuickReplySnippetStore.matching("hello").isEmpty())
+        assertEquals("my_addr1", QuickReplySnippetStore.normalizeTrigger(" /My_Addr1!! "))
+
+        assertTrue(QuickReplySnippetStore.upsert(context, "/office", "123 Sapphire Way, Suite 4B"))
+        assertTrue(QuickReplySnippetStore.matching("/off").any { it.trigger == "office" })
+
+        // Persists across restart
+        QuickReplySnippetStore.init(context)
+        assertEquals("123 Sapphire Way, Suite 4B", QuickReplySnippetStore.snippets.value.first { it.trigger == "office" }.text)
+
+        // Delete removes cleanly
+        QuickReplySnippetStore.delete(context, "office")
+        assertFalse(QuickReplySnippetStore.snippets.value.any { it.trigger == "office" })
+
+        // PlatformConfig suspendedUids defaults empty and supports freeze list
+        val defaultCfg = PlatformConfig()
+        assertTrue(defaultCfg.suspendedUids.isEmpty())
+        val frozenCfg = defaultCfg.copy(suspendedUids = listOf("uid_bad_1", "uid_bad_2"))
+        assertEquals(2, frozenCfg.suspendedUids.size)
+        assertTrue("uid_bad_1" in frozenCfg.suspendedUids)
+    }
+
+    @Test
+    fun `zero knowledge chat insights computes balance, media, top emojis, and ignores deleted messages`() {
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 20)
+            set(java.util.Calendar.MINUTE, 15)
+        }
+        val ts = cal.timeInMillis
+
+        fun makeMsg(
+            id: String,
+            sender: String,
+            type: String = "text",
+            text: String = "hello world",
+            reactions: Map<String, String> = emptyMap(),
+            deleted: Boolean = false,
+        ) = DecryptedMessage(
+            id = id,
+            chatId = "dm_1",
+            senderUid = sender,
+            senderName = if (sender == "me") "Me" else "Alex",
+            messageType = type,
+            plaintext = text,
+            decryptedMediaBytes = null,
+            mediaWidth = 0,
+            mediaHeight = 0,
+            mediaMimeType = "",
+            mediaFileName = "",
+            mediaDurationSec = 0,
+            replyToSender = null,
+            replyToSnippet = null,
+            reactions = reactions,
+            edited = false,
+            forwarded = false,
+            readBy = listOf(sender),
+            deleted = deleted,
+            pendingSync = false,
+            encryptedVerified = true,
+            createdAtMs = ts,
+        )
+
+        val msgs = listOf(
+            makeMsg("m1", "me", text = "Hey how are you", reactions = mapOf("u2" to "❤️", "u3" to "❤️")),
+            makeMsg("m2", "alex", text = "Doing great thanks", reactions = mapOf("me" to "🔥", "chk_0" to "checked")),
+            makeMsg("m3", "me", type = "image", text = ""),
+            makeMsg("m4", "alex", type = "audio", text = ""),
+            makeMsg("m5", "me", type = "file", text = ""),
+            makeMsg("m6", "me", text = ElziMessageFormatter.encodeBurnMessage(15, "top secret")),
+            makeMsg("m7", "alex", text = "recalled text", deleted = true),
+        )
+
+        val insights = ElziMessageFormatter.computeChatInsights(msgs, "me")
+        assertEquals(6, insights.totalMessages)
+        assertEquals(4, insights.sentByMe)
+        assertEquals(2, insights.receivedFromPeer)
+        assertEquals(1, insights.photoCount)
+        assertEquals(1, insights.voiceCount)
+        assertEquals(1, insights.fileCount)
+        assertEquals(1, insights.interactiveCount)
+        assertEquals(7, insights.totalWords) // "Hey how are you" (4) + "Doing great thanks" (3); burn/media excluded
+        assertEquals("8 PM", insights.peakHourLabel)
+        assertEquals("❤️" to 2, insights.topEmojis.first())
+        assertFalse(insights.topEmojis.any { it.first == "checked" })
+    }
+
+    @Test
+    fun `ghost privacy store toggles hide-typing, ghost-read, and appear-offline with persistence`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        GhostPrivacyStore.init(context)
+        GhostPrivacyStore.setHideTyping(context, false)
+        GhostPrivacyStore.setGhostRead(context, false)
+        GhostPrivacyStore.setAppearOffline(context, false)
+        assertFalse(GhostPrivacyStore.settings.value.isAnyActive)
+
+        GhostPrivacyStore.setHideTyping(context, true)
+        GhostPrivacyStore.setGhostRead(context, true)
+        assertTrue(GhostPrivacyStore.settings.value.hideTypingIndicator)
+        assertTrue(GhostPrivacyStore.settings.value.ghostReadMode)
+        assertFalse(GhostPrivacyStore.settings.value.appearOffline)
+        assertTrue(GhostPrivacyStore.settings.value.isAnyActive)
+
+        // Persists across app restart
+        GhostPrivacyStore.init(context)
+        assertTrue(GhostPrivacyStore.settings.value.hideTypingIndicator)
+        assertTrue(GhostPrivacyStore.settings.value.ghostReadMode)
+        assertFalse(GhostPrivacyStore.settings.value.appearOffline)
+
+        // Appear offline toggle persists and disabling all clears isAnyActive
+        GhostPrivacyStore.setAppearOffline(context, true)
+        GhostPrivacyStore.init(context)
+        assertTrue(GhostPrivacyStore.settings.value.appearOffline)
+
+        GhostPrivacyStore.setHideTyping(context, false)
+        GhostPrivacyStore.setGhostRead(context, false)
+        GhostPrivacyStore.setAppearOffline(context, false)
+        assertFalse(GhostPrivacyStore.settings.value.isAnyActive)
+    }
+
+    @Test
+    fun `encrypted sub-thread replyToId grouping and platform slow-mode config work cleanly`() {
+        val now = System.currentTimeMillis()
+        fun msg(id: String, sender: String, text: String, replyToId: String? = null, deleted: Boolean = false) =
+            DecryptedMessage(
+                id = id,
+                chatId = "grp_1",
+                senderUid = sender,
+                senderName = sender,
+                messageType = "text",
+                plaintext = text,
+                decryptedMediaBytes = null,
+                mediaWidth = 0,
+                mediaHeight = 0,
+                mediaMimeType = "",
+                mediaFileName = "",
+                mediaDurationSec = 0,
+                replyToSender = if (replyToId != null) "alice" else null,
+                replyToSnippet = if (replyToId != null) "Root topic" else null,
+                reactions = emptyMap(),
+                edited = false,
+                forwarded = false,
+                readBy = listOf(sender),
+                deleted = deleted,
+                pendingSync = false,
+                encryptedVerified = true,
+                createdAtMs = now,
+                replyToId = replyToId,
+            )
+
+        val feed = listOf(
+            msg("m_root", "alice", "Root topic"),
+            msg("m_r1", "bob", "First sub-reply", replyToId = "m_root"),
+            msg("m_r2", "carol", "Second sub-reply", replyToId = "m_root"),
+            msg("m_r3", "bob", "Recalled reply", replyToId = "m_root", deleted = true),
+            msg("m_other", "dave", "Unrelated message"),
+        )
+        val grouped = feed
+            .filter { !it.deleted && !it.replyToId.isNullOrBlank() }
+            .groupBy { it.replyToId!! }
+
+        assertEquals(2, grouped["m_root"]?.size)
+        assertEquals(listOf("m_r1", "m_r2"), grouped["m_root"]?.map { it.id })
+        assertNull(grouped["m_other"])
+
+        val defaultCfg = PlatformConfig()
+        assertEquals(0L, defaultCfg.slowModeSeconds)
+        val slowCfg = defaultCfg.copy(slowModeSeconds = 15L)
+        assertEquals(15L, slowCfg.slowModeSeconds)
+    }
+
+    @Test
+    fun `group governance helpers resolve admins, locks, slow mode, and historical membership keys`() {
+        val legacyGroup = com.example.data.ChatThread(
+            id = "grp_legacy",
+            chatType = "group",
+            creatorUid = "alice",
+            participantUids = listOf("alice", "bob", "carol"),
+            adminUids = null,
+            adminOnlyPosting = true,
+            groupSlowModeSeconds = 15L,
+            groupDescription = "Weekly release announcements",
+        )
+        assertTrue(legacyGroup.isUserGroupAdmin("alice"))
+        assertFalse(legacyGroup.isUserGroupAdmin("bob"))
+        assertTrue(legacyGroup.isAdminOnlyPosting)
+        assertEquals(15L, legacyGroup.effectiveGroupSlowModeSeconds)
+
+        val promotedGroup = legacyGroup.copy(adminUids = listOf("alice", "bob"))
+        assertTrue(promotedGroup.isUserGroupAdmin("alice"))
+        assertTrue(promotedGroup.isUserGroupAdmin("bob"))
+        assertFalse(promotedGroup.isUserGroupAdmin("carol"))
+
+        val crypto = newManager()
+        val oldKey = crypto.deriveChatSessionKey("grp_legacy", listOf("alice", "bob", "carol"))
+        val newKey = crypto.deriveChatSessionKey("grp_legacy", listOf("alice", "bob", "carol", "dave"))
+        val encryptedBeforeJoin = crypto.encryptText("Welcome to Elzi!", oldKey)
+        assertNull(crypto.decryptText(encryptedBeforeJoin.ciphertextBase64, encryptedBeforeJoin.ivBase64, newKey))
+        assertEquals(
+            "Welcome to Elzi!",
+            crypto.decryptText(encryptedBeforeJoin.ciphertextBase64, encryptedBeforeJoin.ivBase64, oldKey),
+        )
+    }
+
+    @Test
+    fun `notification preferences persist, mask previews in stealth mode, and route deep links`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.data.NotificationPrefStore.init(context)
+        assertTrue(com.example.data.NotificationPrefStore.prefs.value.messagesEnabled)
+
+        com.example.data.NotificationPrefStore.setShowPreviews(context, false)
+        assertEquals(
+            "New encrypted message",
+            com.example.data.NotificationPrefStore.resolveNotificationBody(
+                rawPreview = "Meet at 9pm",
+                showPreviews = false,
+                stealthMode = false,
+            ),
+        )
+        assertEquals(
+            "New encrypted message",
+            com.example.data.NotificationPrefStore.resolveNotificationBody(
+                rawPreview = "Meet at 9pm",
+                showPreviews = true,
+                stealthMode = true,
+            ),
+        )
+        assertEquals(
+            "Meet at 9pm",
+            com.example.data.NotificationPrefStore.resolveNotificationBody(
+                rawPreview = "  Meet at 9pm\n",
+                showPreviews = true,
+                stealthMode = false,
+            ),
+        )
+
+        val intent = android.content.Intent().apply {
+            putExtra(com.example.data.ElziNotificationManager.EXTRA_OPEN_CHAT_ID, "dm_alice_bob")
+            putExtra(com.example.data.ElziNotificationManager.EXTRA_OPEN_TAB, "chats")
+        }
+        com.example.data.NotificationDeepLinkBus.publishFromIntent(intent)
+        val link = com.example.data.NotificationDeepLinkBus.pending.value
+        org.junit.Assert.assertNotNull(link)
+        assertEquals("dm_alice_bob", link?.chatId)
+        assertEquals("chats", link?.tab)
+        com.example.data.NotificationDeepLinkBus.consume(link!!.eventId)
+        assertNull(com.example.data.NotificationDeepLinkBus.pending.value)
+    }
+
+    @Test
+    fun `app personalization persists theme color, bubble style, enter-to-send, and compact list`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.data.AppPersonalizationStore.init(context)
+        assertEquals(com.example.data.AppColorTheme.BLUSH_PINK, com.example.data.AppPersonalizationStore.prefs.value.colorTheme)
+
+        com.example.data.AppPersonalizationStore.setColorTheme(context, com.example.data.AppColorTheme.OCEAN_SAPPHIRE)
+        com.example.data.AppPersonalizationStore.setBubbleStyle(context, com.example.data.BubbleShapeStyle.CRISP)
+        com.example.data.AppPersonalizationStore.setEnterKeySends(context, true)
+        com.example.data.AppPersonalizationStore.setCompactChatList(context, true)
+
+        // Re-initialize to confirm SharedPreferences persistence
+        com.example.data.AppPersonalizationStore.init(context)
+        val loaded = com.example.data.AppPersonalizationStore.prefs.value
+        assertEquals(com.example.data.AppColorTheme.OCEAN_SAPPHIRE, loaded.colorTheme)
+        assertEquals(com.example.data.BubbleShapeStyle.CRISP, loaded.bubbleStyle)
+        assertTrue(loaded.enterKeySends)
+        assertTrue(loaded.compactChatList)
+    }
+
+    @Test
+    fun `platform lifecycle gate warns outdated builds, blocks retired builds, obeys kill switch, and exempts owner`() {
+        val warnConfig = PlatformConfig(
+            latestVersionCode = 3L,
+            minRequiredVersionCode = 1L,
+            updateUrl = "https://elzi.manisoft.app/update",
+        )
+        assertEquals(
+            com.example.data.AppLifecycleGateState.OUTDATED_WARNING,
+            warnConfig.evaluateLifecycleGate(installedVersionCode = 1, isOwnerAdmin = false),
+        )
+        assertEquals(
+            com.example.data.AppLifecycleGateState.ACTIVE,
+            warnConfig.evaluateLifecycleGate(installedVersionCode = 3, isOwnerAdmin = false),
+        )
+        assertEquals("https://elzi.manisoft.app/update", warnConfig.safeHttpsUpdateUrl)
+
+        val blockedConfig = warnConfig.copy(
+            minRequiredVersionCode = 2L,
+            updateUrl = "javascript:alert(1)",
+        )
+        assertEquals(
+            com.example.data.AppLifecycleGateState.VERSION_BLOCKED,
+            blockedConfig.evaluateLifecycleGate(installedVersionCode = 1, isOwnerAdmin = false),
+        )
+        assertNull(blockedConfig.safeHttpsUpdateUrl)
+        // Owner admin is never locked out by version gate
+        assertEquals(
+            com.example.data.AppLifecycleGateState.ACTIVE,
+            blockedConfig.evaluateLifecycleGate(installedVersionCode = 1, isOwnerAdmin = true),
+        )
+
+        val killedConfig = PlatformConfig(appKillSwitch = true, killSwitchMessage = "Stopped by owner")
+        assertEquals(
+            com.example.data.AppLifecycleGateState.KILL_SWITCHED,
+            killedConfig.evaluateLifecycleGate(installedVersionCode = 99, isOwnerAdmin = false),
+        )
+        // Owner admin stays unlocked even when kill switch is engaged
+        assertEquals(
+            com.example.data.AppLifecycleGateState.ACTIVE,
+            killedConfig.evaluateLifecycleGate(installedVersionCode = 1, isOwnerAdmin = true),
+        )
+    }
 }
+
+
+

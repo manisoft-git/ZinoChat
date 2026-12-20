@@ -193,7 +193,7 @@ fun UpdatesScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             MonogramAvatar(
-                                                name = ownProfile?.displayName ?: "Elo Zino",
+                                                name = ownProfile?.displayName ?: "Elzi",
                                                 colorIndex = ownProfile?.avatarColor?.toInt() ?: 0,
                                                 size = 46.dp,
                                             )

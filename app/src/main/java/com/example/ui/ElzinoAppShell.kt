@@ -1,7 +1,12 @@
 package com.example.ui
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -27,6 +32,8 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,21 +63,30 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.BuildConfig
 import com.example.R
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.signOutFromElzi
 import com.example.crypto.ElziCryptoManager
+import com.example.data.AppLifecycleGateState
 import com.example.data.ChatListItem
+import com.example.data.ChatReadCursorStore
 import com.example.data.DEFAULT_SECRET_PIN
+import com.example.data.ElziNotificationManager
 import com.example.data.ElziRepository
 import com.example.data.MediaProcessor
 import com.example.data.NetworkMonitor
+import com.example.data.NotificationDeepLinkBus
 import com.example.data.ScheduledMessageStore
 import com.example.data.UiState
 import com.example.data.VoiceNoteManager
@@ -188,6 +204,7 @@ private fun AuthenticatedElziShell(
                     mediaProcessor = MediaProcessor(app),
                     voiceNoteManager = VoiceNoteManager(app),
                     networkMonitor = NetworkMonitor(app),
+                    notificationManager = ElziNotificationManager(app),
                     currentUserId = currentUserId,
                 )
             }
@@ -196,6 +213,9 @@ private fun AuthenticatedElziShell(
 
     val chatsState by viewModel.chatsState.collectAsStateWithLifecycle()
     val directoryState by viewModel.directoryState.collectAsStateWithLifecycle()
+    val adminUsers by viewModel.adminDirectoryUsers.collectAsStateWithLifecycle()
+    val adminGroups by viewModel.adminGroups.collectAsStateWithLifecycle()
+    val userReports by viewModel.userReports.collectAsStateWithLifecycle()
     val statusesState by viewModel.statusesState.collectAsStateWithLifecycle()
     val callsState by viewModel.callsState.collectAsStateWithLifecycle()
     val activeCallSession by viewModel.activeCallSession.collectAsStateWithLifecycle()
@@ -216,6 +236,14 @@ private fun AuthenticatedElziShell(
     val voicePlaybackSpeed by viewModel.voicePlaybackSpeed.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val identityKeys by viewModel.identityKeys.collectAsStateWithLifecycle()
+    val platformConfig by viewModel.platformConfig.collectAsStateWithLifecycle()
+    val adminAuditLogs by viewModel.adminAuditLogs.collectAsStateWithLifecycle()
+    val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
+    val isSearchingGlobal by viewModel.isSearchingGlobal.collectAsStateWithLifecycle()
+    val pendingJumpToMessageId by viewModel.pendingJumpToMessageId.collectAsStateWithLifecycle()
+    val readCursors by ChatReadCursorStore.cursors.collectAsStateWithLifecycle()
+    val pendingDeepLink by NotificationDeepLinkBus.pending.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var currentTab by remember { mutableStateOf(ElziTab.CHATS) }
     var showNewChatSheet by remember { mutableStateOf(false) }
@@ -223,6 +251,55 @@ private fun AuthenticatedElziShell(
     var showSecretPinGate by remember { mutableStateOf(false) }
     var showSecretPanel by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // Request Android 13+ POST_NOTIFICATIONS once after sign-in so alerts work out of the box
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { /* handled gracefully via Settings status */ }
+
+    LaunchedEffect(currentUserId) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // Track foreground vs background so notifications fire whenever Elzi is backgrounded
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.setAppInForeground(true)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.setAppInForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Consume WhatsApp-style tap-to-open-chat notification deep links
+    LaunchedEffect(pendingDeepLink) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        when {
+            !link.chatId.isNullOrBlank() -> {
+                currentTab = ElziTab.CHATS
+                viewModel.selectChat(link.chatId)
+            }
+            link.tab == ElziNotificationManager.TAB_CALLS -> {
+                viewModel.selectChat(null)
+                currentTab = ElziTab.CALLS
+            }
+            link.tab == ElziNotificationManager.TAB_CHATS -> {
+                currentTab = ElziTab.CHATS
+            }
+        }
+        NotificationDeepLinkBus.consume(link.eventId)
+    }
 
     LaunchedEffect(statusBanner) {
         val msg = statusBanner
@@ -233,7 +310,29 @@ private fun AuthenticatedElziShell(
     }
 
     val allChatsList = (chatsState as? UiState.Success)?.data.orEmpty()
+    val unreadChatsCount = remember(allChatsList, readCursors, currentUserId) {
+        allChatsList.count { chat ->
+            !chat.isVault && ChatReadCursorStore.hasUnread(
+                chatId = chat.thread.id,
+                lastMessageAtMs = chat.thread.lastMessageAtMs,
+                lastSenderUid = chat.thread.lastSenderUid,
+                currentUserId = currentUserId,
+            )
+        }
+    }
     val stealthMode = userAccount?.stealthMode ?: false
+    val isUserSuspended = !viewModel.isManisoftAdmin && (currentUserId in platformConfig.suspendedUids)
+    val lifecycleGate = remember(platformConfig, viewModel.isManisoftAdmin) {
+        platformConfig.evaluateLifecycleGate(
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            isOwnerAdmin = viewModel.isManisoftAdmin,
+        )
+    }
+    val showOwnerOverrideBanner = viewModel.isManisoftAdmin && (
+        platformConfig.appKillSwitch ||
+            platformConfig.minRequiredVersionCode > BuildConfig.VERSION_CODE ||
+            platformConfig.latestVersionCode > BuildConfig.VERSION_CODE
+        )
 
     // Automatic Send-Later dispatcher for Scheduled Messages
     LaunchedEffect(allChatsList, ownProfile?.userId) {
@@ -276,6 +375,11 @@ private fun AuthenticatedElziShell(
             onToggleChecklistItem = viewModel::toggleChecklistItem,
             onSendEvent = { title, dt, loc, note -> viewModel.sendEncryptedEvent(openChat, title, dt, loc, note) },
             onSendSticker = { sticker -> viewModel.sendSticker(openChat, sticker) },
+            onSendTicTacToe = { viewModel.sendTicTacToeGame(openChat) },
+            onPlayTicTacToeMove = viewModel::playTicTacToeMove,
+            onSendBillSplit = { title, cur, amt, count -> viewModel.sendBillSplit(openChat, title, cur, amt, count) },
+            onSendCountdown = { title, epoch -> viewModel.sendCountdown(openChat, title, epoch) },
+            onSendQuiz = { q, opts, idx -> viewModel.sendQuiz(openChat, q, opts, idx) },
             onSendPhotoUri = { uri, caption, reply -> viewModel.sendPhotoFromUri(openChat, uri, caption, reply) },
             onSendCameraBitmap = { bmp, caption, reply -> viewModel.sendPhotoFromBitmap(openChat, bmp, caption, reply) },
             onSendDocumentUri = { uri, reply -> viewModel.sendDocumentFromUri(openChat, uri, reply) },
@@ -290,6 +394,7 @@ private fun AuthenticatedElziShell(
             onForwardMessage = viewModel::forwardMessage,
             onStarMessage = { msg -> viewModel.starMessage(openChat, msg) },
             onRecallMessage = { msgId -> viewModel.recallMessage(openChat.thread.id, msgId) },
+            onRecallMessages = { ids -> viewModel.recallMessages(openChat.thread.id, ids) },
             onTypingChanged = { active -> viewModel.notifyTyping(openChat.thread.id, active) },
             onSetDisappearingTimer = { sec -> viewModel.setDisappearingTimer(openChat.thread.id, sec) },
             onTogglePin = { viewModel.togglePinChat(openChat) },
@@ -297,12 +402,46 @@ private fun AuthenticatedElziShell(
             onStartVoiceCall = { viewModel.startCall(openChat.peerUid, openChat.title, "voice") },
             onStartVideoCall = { viewModel.startCall(openChat.peerUid, openChat.title, "video") },
             onMarkVisibleRead = { viewModel.markVisibleMessagesRead(openChat.thread.id, it) },
+            onReportUser = { reportedUid, reportedName, reason, details ->
+                viewModel.submitUserReport(reportedUid, reportedName, openChat.thread.id, reason, details)
+            },
             onShowMessage = viewModel::showBanner,
+            allowBurnMessages = platformConfig.allowBurnMessages || viewModel.isManisoftAdmin,
+            onSendBurnMessage = { sec, text, reply -> viewModel.sendBurnMessage(openChat, sec, text, reply) },
+            slowModeSeconds = platformConfig.slowModeSeconds,
+            isSlowModeExempt = viewModel.isManisoftAdmin,
+            pendingJumpToMessageId = pendingJumpToMessageId,
+            onClearPendingJump = viewModel::clearPendingJumpMessage,
+            directoryProfiles = (directoryState as? UiState.Success)?.data.orEmpty(),
+            onUpdateGroupSettings = { name, color, desc, adminOnly, slowSec ->
+                viewModel.updateGroupSettings(openChat.thread, name, color, desc, adminOnly, slowSec)
+            },
+            onToggleGroupMemberAdmin = { targetUid ->
+                val profiles = (directoryState as? UiState.Success)?.data.orEmpty()
+                val targetName = profiles.firstOrNull { it.userId == targetUid }?.displayName?.ifBlank { "Member" } ?: "Member"
+                viewModel.toggleGroupMemberAdmin(openChat.thread, targetUid, targetName)
+            },
+            onAddGroupMembers = { members ->
+                viewModel.addGroupMembers(openChat.thread, members)
+            },
+            onRemoveGroupMember = { targetUid, targetName ->
+                viewModel.removeGroupMember(openChat.thread, targetUid, targetName)
+            },
+            onLeaveGroup = { viewModel.leaveGroup(openChat.thread) },
             modifier = modifier,
         )
     }
 
     CompositionLocalProvider(LocalSecretPanelTrigger provides { showSecretPinGate = true }) {
+        if (lifecycleGate == AppLifecycleGateState.KILL_SWITCHED || lifecycleGate == AppLifecycleGateState.VERSION_BLOCKED) {
+            AppBlockedOrKilledScreen(
+                gateState = lifecycleGate,
+                platformConfig = platformConfig,
+                onOpenUpdateUrl = { url -> openSafeHttpsUrl(context, url) },
+                onSignOutClick = { onSignOut { viewModel.markOfflineBeforeSignOut() } },
+                onOwnerSecretTrigger = { showSecretPinGate = true },
+            )
+        } else {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -329,10 +468,20 @@ private fun AuthenticatedElziShell(
                                 selected = currentTab == ElziTab.CHATS,
                                 onClick = { currentTab = ElziTab.CHATS },
                                 icon = {
-                                    Icon(
-                                        if (currentTab == ElziTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
-                                        contentDescription = stringResource(R.string.nav_chats)
-                                    )
+                                    BadgedBox(
+                                        badge = {
+                                            if (unreadChatsCount > 0) {
+                                                Badge(modifier = Modifier.testTag("nav_chats_unread_badge")) {
+                                                    Text(if (unreadChatsCount > 99) "99+" else unreadChatsCount.toString())
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            if (currentTab == ElziTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
+                                            contentDescription = stringResource(R.string.nav_chats)
+                                        )
+                                    }
                                 },
                                 label = { Text(stringResource(R.string.nav_chats)) },
                                 modifier = Modifier.testTag("nav_chats"),
@@ -384,6 +533,26 @@ private fun AuthenticatedElziShell(
                                     .statusBarsPadding()
                             ) {
                                 AnimatedVisibility(visible = !isOnline) { OfflineStatusBanner() }
+                                AnimatedVisibility(visible = showOwnerOverrideBanner) {
+                                    OwnerLifecycleOverrideBanner(
+                                        platformConfig = platformConfig,
+                                        onOpenCommandCenter = { showSecretPinGate = true },
+                                    )
+                                }
+                                AnimatedVisibility(visible = lifecycleGate == AppLifecycleGateState.OUTDATED_WARNING) {
+                                    OutdatedVersionWarningBanner(
+                                        platformConfig = platformConfig,
+                                        onOpenUpdateUrl = { url -> openSafeHttpsUrl(context, url) },
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = platformConfig.bannerText.isNotBlank() || platformConfig.maintenanceMode || isUserSuspended
+                                ) {
+                                    GlobalPlatformBanner(
+                                        platformConfig = platformConfig,
+                                        isUserSuspended = isUserSuspended,
+                                    )
+                                }
                                 SettingsScreen(
                                     ownProfile = ownProfile,
                                     userAccount = userAccount,
@@ -392,6 +561,8 @@ private fun AuthenticatedElziShell(
                                     onInviteFriends = { shareElziInvite(context, ownProfile?.handle) },
                                     onSaveProfile = viewModel::updateProfile,
                                     onUpdateAccountSettings = viewModel::updateAccountSettings,
+                                    onGhostPresenceChanged = viewModel::syncGhostPresence,
+                                    onSendTestNotification = viewModel::sendTestNotification,
                                     onSignOutClick = { onSignOut { viewModel.markOfflineBeforeSignOut() } },
                                 )
                             }
@@ -403,9 +574,30 @@ private fun AuthenticatedElziShell(
                                     .statusBarsPadding()
                             ) {
                                 AnimatedVisibility(visible = !isOnline) { OfflineStatusBanner() }
+                                AnimatedVisibility(visible = showOwnerOverrideBanner) {
+                                    OwnerLifecycleOverrideBanner(
+                                        platformConfig = platformConfig,
+                                        onOpenCommandCenter = { showSecretPinGate = true },
+                                    )
+                                }
+                                AnimatedVisibility(visible = lifecycleGate == AppLifecycleGateState.OUTDATED_WARNING) {
+                                    OutdatedVersionWarningBanner(
+                                        platformConfig = platformConfig,
+                                        onOpenUpdateUrl = { url -> openSafeHttpsUrl(context, url) },
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = platformConfig.bannerText.isNotBlank() || platformConfig.maintenanceMode || isUserSuspended
+                                ) {
+                                    GlobalPlatformBanner(
+                                        platformConfig = platformConfig,
+                                        isUserSuspended = isUserSuspended,
+                                    )
+                                }
                                 when (currentTab) {
                                     ElziTab.CHATS -> ChatsListPane(
                                         chatsState = chatsState,
+                                        currentUserId = currentUserId,
                                         selectedChatId = selectedChatId,
                                         searchQuery = searchQuery,
                                         starredCount = starredMessages.size,
@@ -414,8 +606,12 @@ private fun AuthenticatedElziShell(
                                         onSelectChat = { viewModel.selectChat(it) },
                                         onNewChatClick = { showNewChatSheet = true },
                                         onOpenStarred = { showStarredDialog = true },
+                                        onBroadcastMessage = viewModel::broadcastTextMessage,
                                         onTogglePin = viewModel::togglePinChat,
                                         onToggleMute = viewModel::toggleMuteChat,
+                                        globalSearchResults = globalSearchResults,
+                                        isSearchingGlobal = isSearchingGlobal,
+                                        onJumpToMessage = { chatId, msgId -> viewModel.jumpToChatMessage(chatId, msgId) },
                                     )
 
                                     ElziTab.UPDATES -> UpdatesScreen(
@@ -502,10 +698,20 @@ private fun AuthenticatedElziShell(
                                         selected = currentTab == ElziTab.CHATS,
                                         onClick = { currentTab = ElziTab.CHATS },
                                         icon = {
-                                            Icon(
-                                                if (currentTab == ElziTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
-                                                contentDescription = stringResource(R.string.nav_chats)
-                                            )
+                                            BadgedBox(
+                                                badge = {
+                                                    if (unreadChatsCount > 0) {
+                                                        Badge(modifier = Modifier.testTag("nav_chats_unread_badge")) {
+                                                            Text(if (unreadChatsCount > 99) "99+" else unreadChatsCount.toString())
+                                                        }
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    if (currentTab == ElziTab.CHATS) Icons.Filled.Chat else Icons.Outlined.Chat,
+                                                    contentDescription = stringResource(R.string.nav_chats)
+                                                )
+                                            }
                                         },
                                         label = { Text(stringResource(R.string.nav_chats)) },
                                         modifier = Modifier.testTag("nav_chats"),
@@ -558,9 +764,30 @@ private fun AuthenticatedElziShell(
                             AnimatedVisibility(visible = !isOnline) {
                                 OfflineStatusBanner()
                             }
+                            AnimatedVisibility(visible = showOwnerOverrideBanner) {
+                                OwnerLifecycleOverrideBanner(
+                                    platformConfig = platformConfig,
+                                    onOpenCommandCenter = { showSecretPinGate = true },
+                                )
+                            }
+                            AnimatedVisibility(visible = lifecycleGate == AppLifecycleGateState.OUTDATED_WARNING) {
+                                OutdatedVersionWarningBanner(
+                                    platformConfig = platformConfig,
+                                    onOpenUpdateUrl = { url -> openSafeHttpsUrl(context, url) },
+                                )
+                            }
+                            AnimatedVisibility(
+                                visible = platformConfig.bannerText.isNotBlank() || platformConfig.maintenanceMode || isUserSuspended
+                            ) {
+                                GlobalPlatformBanner(
+                                    platformConfig = platformConfig,
+                                    isUserSuspended = isUserSuspended,
+                                )
+                            }
                             when (currentTab) {
                                 ElziTab.CHATS -> ChatsListPane(
                                     chatsState = chatsState,
+                                    currentUserId = currentUserId,
                                     selectedChatId = selectedChatId,
                                     searchQuery = searchQuery,
                                     starredCount = starredMessages.size,
@@ -569,8 +796,12 @@ private fun AuthenticatedElziShell(
                                     onSelectChat = { viewModel.selectChat(it) },
                                     onNewChatClick = { showNewChatSheet = true },
                                     onOpenStarred = { showStarredDialog = true },
+                                    onBroadcastMessage = viewModel::broadcastTextMessage,
                                     onTogglePin = viewModel::togglePinChat,
                                     onToggleMute = viewModel::toggleMuteChat,
+                                    globalSearchResults = globalSearchResults,
+                                    isSearchingGlobal = isSearchingGlobal,
+                                    onJumpToMessage = { chatId, msgId -> viewModel.jumpToChatMessage(chatId, msgId) },
                                 )
 
                                 ElziTab.UPDATES -> UpdatesScreen(
@@ -599,6 +830,8 @@ private fun AuthenticatedElziShell(
                                     onInviteFriends = { shareElziInvite(context, ownProfile?.handle) },
                                     onSaveProfile = viewModel::updateProfile,
                                     onUpdateAccountSettings = viewModel::updateAccountSettings,
+                                    onGhostPresenceChanged = viewModel::syncGhostPresence,
+                                    onSendTestNotification = viewModel::sendTestNotification,
                                     onSignOutClick = { onSignOut { viewModel.markOfflineBeforeSignOut() } },
                                 )
                             }
@@ -606,6 +839,7 @@ private fun AuthenticatedElziShell(
                     }
                 }
             }
+        }
         }
     }
 
@@ -651,11 +885,36 @@ private fun AuthenticatedElziShell(
     }
 
     if (showSecretPanel) {
+        val activeStatusesList = (statusesState as? UiState.Success)?.data.orEmpty()
         ManisoftSecretPanelDialog(
+            isOwnerAdmin = viewModel.isManisoftAdmin,
+            currentUserId = currentUserId,
             userAccount = userAccount,
             keyFingerprint = identityKeys.fingerprint,
             vaultStats = vaultStats,
+            allUsers = adminUsers,
+            adminGroups = adminGroups,
+            userReports = userReports,
+            activeStatuses = activeStatusesList,
             rawCipherRecords = rawCipherRecords,
+            platformConfig = platformConfig,
+            auditLogs = adminAuditLogs,
+            onDeleteUser = viewModel::adminDeleteUser,
+            onToggleUserVisibility = viewModel::adminToggleUserVisibility,
+            onToggleUserSuspension = viewModel::adminToggleUserSuspension,
+            onUnfreezeAllUsers = viewModel::adminUnfreezeAllUsers,
+            onToggleGroupLock = { group, _ -> viewModel.adminToggleGroupLock(group) },
+            onSetGroupSlowMode = viewModel::adminSetGroupSlowMode,
+            onRemoveGroupMember = viewModel::adminRemoveGroupMember,
+            onDissolveGroup = viewModel::adminDissolveGroup,
+            onSendOfficialMessage = viewModel::adminSendOfficialMessage,
+            onBroadcastOfficialMessage = viewModel::adminBroadcastOfficialMessage,
+            onPostOfficialStatus = viewModel::adminPostOfficialStatus,
+            onDeleteStatus = viewModel::adminDeleteStatus,
+            onUpdateReportStatus = viewModel::adminUpdateReportStatus,
+            onDeleteReport = viewModel::adminDeleteReport,
+            onUpdatePlatformConfig = viewModel::adminUpdatePlatformConfig,
+            onDeleteAuditLog = viewModel::adminDeleteAuditLog,
             onSaveSecretSettings = viewModel::updateSecretPanelSettings,
             onDismiss = { showSecretPanel = false },
         )

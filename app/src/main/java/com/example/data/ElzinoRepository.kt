@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.util.Base64
+import android.util.Log
 import com.example.R
 import com.example.crypto.CloudKeyBackup
 import com.example.crypto.ElziCryptoManager
@@ -13,6 +14,7 @@ import com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -75,7 +77,11 @@ class ElziRepository(
         emitAll(
             db.collection("directory").document(uid)
                 .snapshots()
-                .map { snap -> snap.toObject(DirectoryProfile::class.java, ServerTimestampBehavior.ESTIMATE) }
+                .map { snap ->
+                    snap.toObject(DirectoryProfile::class.java, ServerTimestampBehavior.ESTIMATE)?.let { profile ->
+                        profile.copy(statusBio = sanitizeLegacyBrandText(profile.statusBio))
+                    }
+                }
                 .logFirestoreErrors(uid, OperationType.GET, path)
         )
     }
@@ -88,9 +94,61 @@ class ElziRepository(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(DirectoryProfile::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .map { it.copy(statusBio = sanitizeLegacyBrandText(it.statusBio)) }
                         .sortedBy { it.displayName.lowercase() }
                 }
                 .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    fun observeAllDirectoryForAdmin(uid: String): Flow<List<DirectoryProfile>> = flow {
+        val path = "directory"
+        emitAll(
+            db.collection("directory")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(DirectoryProfile::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .map { it.copy(statusBio = sanitizeLegacyBrandText(it.statusBio)) }
+                        .sortedWith(
+                            compareByDescending<DirectoryProfile> { it.online }
+                                .thenBy { it.displayName.lowercase() }
+                        )
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    fun observeReports(uid: String, isAdmin: Boolean): Flow<List<UserReport>> = flow {
+        val path = "reports"
+        val query = if (isAdmin) {
+            db.collection("reports")
+        } else {
+            db.collection("reports").whereEqualTo("reporterUid", uid)
+        }
+        emitAll(
+            query
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(UserReport::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareBy<UserReport> { if (it.status == "open") 0 else 1 }
+                                .thenByDescending { it.createdAtMs }
+                        )
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    fun observePlatformConfig(uid: String): Flow<PlatformConfig> = flow {
+        val path = "platform_config/global"
+        emitAll(
+            db.collection("platform_config").document("global")
+                .snapshots()
+                .map { snap ->
+                    snap.toObject(PlatformConfig::class.java, ServerTimestampBehavior.ESTIMATE)
+                        ?: PlatformConfig()
+                }
+                .logFirestoreErrors(uid, OperationType.GET, path)
         )
     }
 
@@ -106,6 +164,23 @@ class ElziRepository(
                 }
                 .logFirestoreErrors(uid, OperationType.LIST, path)
         )
+    }
+
+    fun observeAllGroupsForAdmin(uid: String, isAdmin: Boolean): Flow<List<ChatThread>> {
+        if (!isAdmin) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return flow {
+            val path = "chats"
+            emitAll(
+                db.collection("chats")
+                    .whereEqualTo("chatType", "group")
+                    .snapshots()
+                    .map { snap ->
+                        snap.toObjects(ChatThread::class.java, ServerTimestampBehavior.ESTIMATE)
+                            .sortedByDescending { it.lastMessageAtMs }
+                    }
+                    .logFirestoreErrors(uid, OperationType.LIST, path)
+            )
+        }
     }
 
     fun observeMessages(chatId: String, uid: String): Flow<List<EncryptedMessage>> = flow {
@@ -163,6 +238,45 @@ class ElziRepository(
                 }
                 .logFirestoreErrors(uid, OperationType.LIST, path)
         )
+    }
+
+    fun observeAdminAuditLogs(uid: String, isAdmin: Boolean): Flow<List<AdminAuditEvent>> {
+        if (!isAdmin) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return flow {
+            val path = "admin_audit_logs"
+            emitAll(
+                db.collection("admin_audit_logs")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(100)
+                    .snapshots()
+                    .map { snap ->
+                        snap.toObjects(AdminAuditEvent::class.java, ServerTimestampBehavior.ESTIMATE)
+                            .sortedByDescending { it.createdAtMs }
+                    }
+                    .logFirestoreErrors(uid, OperationType.LIST, path)
+            )
+        }
+    }
+
+    suspend fun fetchRecentMessagesForChat(
+        chatId: String,
+        limitCount: Long = 30L,
+    ): List<EncryptedMessage> {
+        return try {
+            requireUserId()
+            val snap = db.collection("chats").document(chatId)
+                .collection("messages")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limitCount)
+                .get()
+                .await()
+            snap.toObjects(EncryptedMessage::class.java, ServerTimestampBehavior.ESTIMATE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ElziRepository", "Search fetch skipped for chat $chatId: ${e.localizedMessage}")
+            emptyList()
+        }
     }
 
     // --- ACCOUNT BOOTSTRAP & ONLINE PRESENCE ---
@@ -259,15 +373,23 @@ class ElziRepository(
                 )
                 dirRef.set(dirPayload).await()
             } else {
-                dirRef.update(
-                    mapOf(
-                        "publicKey" to activeKeys.publicKeyBase64,
-                        "keyFingerprint" to activeKeys.fingerprint,
-                        "online" to true,
-                        "lastSeenAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
+                val existingBio = dirSnap.getString("statusBio").orEmpty()
+                val migratedBio = sanitizeLegacyBrandText(existingBio)
+                val existingHandle = dirSnap.getString("handle").orEmpty()
+                val updates = mutableMapOf<String, Any>(
+                    "publicKey" to activeKeys.publicKeyBase64,
+                    "keyFingerprint" to activeKeys.fingerprint,
+                    "online" to true,
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                if (migratedBio != existingBio) {
+                    updates["statusBio"] = migratedBio.take(140)
+                }
+                if (existingHandle.equals("elo_zino", ignoreCase = true)) {
+                    updates["handle"] = sanitizeHandle(email?.substringBefore("@") ?: rawName)
+                }
+                dirRef.update(updates).await()
             }
 
             // Ensure personal self-chat ("You") exists
@@ -460,6 +582,10 @@ class ElziRepository(
                 "chatType" to "group",
                 "groupName" to cleanName,
                 "groupColor" to groupColor.coerceIn(0, 7).toLong(),
+                "groupDescription" to "",
+                "adminUids" to listOf(uid),
+                "adminOnlyPosting" to false,
+                "groupSlowModeSeconds" to 0L,
                 "encryptedGroupKeys" to wrappedKeys,
                 "disappearingSeconds" to 0L,
                 "lastCiphertext" to "",
@@ -485,6 +611,10 @@ class ElziRepository(
                     chatType = "group",
                     groupName = cleanName,
                     groupColor = groupColor.coerceIn(0, 7).toLong(),
+                    groupDescription = "",
+                    adminUids = listOf(uid),
+                    adminOnlyPosting = false,
+                    groupSlowModeSeconds = 0L,
                     encryptedGroupKeys = wrappedKeys,
                 )
             Result.success(created)
@@ -492,6 +622,141 @@ class ElziRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGroupSettings(
+        chatId: String,
+        groupName: String,
+        groupColor: Int,
+        groupDescription: String,
+        adminOnlyPosting: Boolean,
+        groupSlowModeSeconds: Long,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            val cleanName = groupName.trim().take(60)
+            require(cleanName.isNotEmpty()) { "Group name cannot be empty" }
+            val safeSlowMode = if (groupSlowModeSeconds in listOf(0L, 5L, 15L, 30L, 60L)) groupSlowModeSeconds else 0L
+            db.collection("chats").document(chatId).update(
+                mapOf(
+                    "groupName" to cleanName,
+                    "peerName" to cleanName,
+                    "groupColor" to groupColor.coerceIn(0, 7).toLong(),
+                    "groupDescription" to groupDescription.trim().take(300),
+                    "adminOnlyPosting" to adminOnlyPosting,
+                    "groupSlowModeSeconds" to safeSlowMode,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGroupGovernanceQuick(
+        chatId: String,
+        adminOnlyPosting: Boolean? = null,
+        groupSlowModeSeconds: Long? = null,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (adminOnlyPosting != null) {
+                updates["adminOnlyPosting"] = adminOnlyPosting
+            }
+            if (groupSlowModeSeconds != null) {
+                val safeSlowMode = if (groupSlowModeSeconds in listOf(0L, 5L, 15L, 30L, 60L)) groupSlowModeSeconds else 0L
+                updates["groupSlowModeSeconds"] = safeSlowMode
+            }
+            db.collection("chats").document(chatId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGroupMembersAndAdmins(
+        chatId: String,
+        participantUids: List<String>,
+        adminUids: List<String>,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            val cleanParticipants = participantUids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(20)
+            require(cleanParticipants.isNotEmpty()) { "Group must have at least one member" }
+            val cleanAdmins = adminUids
+                .map { it.trim() }
+                .filter { it in cleanParticipants }
+                .distinct()
+                .ifEmpty { listOf(cleanParticipants.first()) }
+            db.collection("chats").document(chatId).update(
+                mapOf(
+                    "participantUids" to cleanParticipants,
+                    "adminUids" to cleanAdmins,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveGroupChat(chat: ChatThread): Result<Unit> {
+        val path = "chats/${chat.id}"
+        return try {
+            val uid = requireUserId()
+            val remaining = chat.participantUids.filterNot { it == uid }
+            if (remaining.isEmpty()) {
+                db.collection("chats").document(chat.id).delete().await()
+            } else {
+                val nextAdmins = chat.effectiveAdminUids
+                    .filter { it in remaining }
+                    .ifEmpty { listOf(remaining.first()) }
+                db.collection("chats").document(chat.id).update(
+                    mapOf(
+                        "participantUids" to remaining,
+                        "adminUids" to nextAdmins,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteGroupChat(chatId: String): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            db.collection("chats").document(chatId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -507,6 +772,7 @@ class ElziRepository(
         replyTo: ReplyContext? = null,
         forwarded: Boolean = false,
         senderPublicKey: String = sender.publicKey,
+        clientMessageId: String? = null,
     ): Result<Unit> {
         var path = "chats/${chat.id}/messages"
         return try {
@@ -516,7 +782,8 @@ class ElziRepository(
             val encrypted = cryptoManager.encryptText(trimmed, sessionKey)
             val replyEncrypted = replyTo?.let { cryptoManager.encryptText(it.snippet.take(160), sessionKey) }
 
-            val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            val msgId = clientMessageId?.takeIf { it.isNotBlank() }
+                ?: "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
             path = "chats/${chat.id}/messages/$msgId"
             val payload = mapOf(
                 "chatId" to chat.id,
@@ -806,6 +1073,38 @@ class ElziRepository(
             val key = ElziMessageFormatter.checklistReactionKey(itemIndex)
             val updated = currentReactions.toMutableMap()
             if (updated[key] == "checked") updated.remove(key) else updated[key] = "checked"
+            db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "reactions" to updated,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun playTicTacToeMove(
+        chatId: String,
+        messageId: String,
+        currentReactions: Map<String, String>,
+        cellIndex: Int,
+        symbol: String,
+    ): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            if (cellIndex !in 0..8) return Result.success(Unit)
+            val key = ElziMessageFormatter.ticTacToeCellKey(cellIndex)
+            if (currentReactions.containsKey(key)) return Result.success(Unit)
+            val updated = currentReactions.toMutableMap()
+            updated[key] = "$symbol:$uid"
             db.collection("chats").document(chatId)
                 .collection("messages").document(messageId)
                 .update(
@@ -1278,8 +1577,384 @@ class ElziRepository(
         }
     }
 
+    // --- USER REPORTS & MANI$OFT ADMIN COMMAND OPERATIONS ---
+
+    suspend fun submitUserReport(
+        reporter: DirectoryProfile,
+        reportedUid: String,
+        reportedName: String,
+        chatId: String?,
+        reason: String,
+        details: String,
+    ): Result<Unit> {
+        var path = "reports"
+        return try {
+            val uid = requireUserId()
+            val cleanReason = reason.trim().take(80).ifBlank { "Safety Concern" }
+            val cleanDetails = details.trim().take(600)
+            val id = "rep_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            path = "reports/$id"
+            val payload = mutableMapOf<String, Any>(
+                "reporterUid" to uid,
+                "reporterName" to reporter.displayName.trim().take(60).ifBlank { "Elzi User" },
+                "reportedUid" to reportedUid.trim().take(128),
+                "reportedName" to reportedName.trim().take(60).ifBlank { "User" },
+                "reason" to cleanReason,
+                "details" to cleanDetails,
+                "status" to "open",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (!chatId.isNullOrBlank()) {
+                payload["chatId"] = chatId.take(128)
+            }
+            db.collection("reports").document(id).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateReportStatus(
+        reportId: String,
+        status: String,
+        adminNote: String?,
+    ): Result<Unit> {
+        val path = "reports/$reportId"
+        return try {
+            requireUserId()
+            val safeStatus = if (status in listOf("open", "resolved", "dismissed")) status else "resolved"
+            val updates = mutableMapOf<String, Any>(
+                "status" to safeStatus,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (!adminNote.isNullOrBlank()) {
+                updates["adminNote"] = adminNote.trim().take(300)
+            }
+            db.collection("reports").document(reportId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteReport(reportId: String): Result<Unit> {
+        val path = "reports/$reportId"
+        return try {
+            requireUserId()
+            db.collection("reports").document(reportId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminDeleteUser(targetUserId: String): Result<Unit> {
+        var path = "directory/$targetUserId"
+        return try {
+            val uid = requireUserId()
+            require(targetUserId != uid) { "You cannot delete your own owner account from the panel." }
+            db.collection("directory").document(targetUserId).delete().await()
+            path = "users/$targetUserId"
+            runCatching {
+                db.collection("users").document(targetUserId).delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminSetUserDiscoverable(
+        targetUserId: String,
+        discoverable: Boolean,
+        statusBio: String,
+    ): Result<Unit> {
+        val path = "directory/$targetUserId"
+        return try {
+            requireUserId()
+            db.collection("directory").document(targetUserId).update(
+                mapOf(
+                    "discoverable" to discoverable,
+                    "statusBio" to statusBio.trim().take(140),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminDeleteStatus(statusId: String): Result<Unit> {
+        val path = "statuses/$statusId"
+        return try {
+            requireUserId()
+            db.collection("statuses").document(statusId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendOfficialAdminMessage(
+        adminProfile: DirectoryProfile,
+        targetProfile: DirectoryProfile,
+        plaintext: String,
+        cryptoManager: ElziCryptoManager,
+    ): Result<ChatThread> {
+        var path = "chats"
+        return try {
+            val uid = requireUserId()
+            val cleanText = plaintext.trim()
+            require(cleanText.isNotEmpty()) { "Message cannot be empty" }
+            val isSelf = targetProfile.userId == uid
+            val chatId = if (isSelf) {
+                "vault_$uid"
+            } else {
+                "dm_${uid}_official_${targetProfile.userId}"
+            }
+            path = "chats/$chatId"
+            val docRef = db.collection("chats").document(chatId)
+            val snap = docRef.get().await()
+            val participants = if (isSelf) listOf(uid) else listOf(uid, targetProfile.userId)
+            val thread = if (snap.exists()) {
+                snap.toObject(ChatThread::class.java, ServerTimestampBehavior.ESTIMATE)
+                    ?: ChatThread(
+                        id = chatId,
+                        participantUids = participants,
+                        creatorUid = uid,
+                        peerUid = targetProfile.userId,
+                        creatorName = OFFICIAL_ADMIN_SENDER,
+                        peerName = targetProfile.displayName,
+                        creatorPublicKey = adminProfile.publicKey,
+                        peerPublicKey = targetProfile.publicKey,
+                        chatType = if (isSelf) "vault" else "direct",
+                    )
+            } else {
+                val payload = mapOf(
+                    "participantUids" to participants,
+                    "creatorUid" to uid,
+                    "peerUid" to targetProfile.userId,
+                    "creatorName" to OFFICIAL_ADMIN_SENDER,
+                    "peerName" to targetProfile.displayName.take(60).ifBlank { "Elzi User" },
+                    "creatorPublicKey" to adminProfile.publicKey,
+                    "peerPublicKey" to targetProfile.publicKey.ifBlank { adminProfile.publicKey },
+                    "chatType" to if (isSelf) "vault" else "direct",
+                    "disappearingSeconds" to 0L,
+                    "lastCiphertext" to "",
+                    "lastIv" to "",
+                    "lastMessageType" to "none",
+                    "lastSenderUid" to "",
+                    "lastMessageAt" to FieldValue.serverTimestamp(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                docRef.set(payload).await()
+                ChatThread(
+                    id = chatId,
+                    participantUids = participants,
+                    creatorUid = uid,
+                    peerUid = targetProfile.userId,
+                    creatorName = OFFICIAL_ADMIN_SENDER,
+                    peerName = targetProfile.displayName,
+                    creatorPublicKey = adminProfile.publicKey,
+                    peerPublicKey = targetProfile.publicKey.ifBlank { adminProfile.publicKey },
+                    chatType = if (isSelf) "vault" else "direct",
+                )
+            }
+
+            val sessionKey = cryptoManager.deriveChatSessionKey(thread.id, thread.participantUids)
+            val encrypted = cryptoManager.encryptText(cleanText, sessionKey)
+                ?: return Result.failure(IllegalStateException("Encryption failed"))
+            val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            path = "chats/${thread.id}/messages/$msgId"
+
+            val msgPayload = mapOf(
+                "chatId" to thread.id,
+                "senderUid" to uid,
+                "senderName" to OFFICIAL_ADMIN_SENDER,
+                "participantUids" to thread.participantUids,
+                "messageType" to "text",
+                "ciphertext" to encrypted.ciphertextBase64,
+                "iv" to encrypted.ivBase64,
+                "edited" to false,
+                "forwarded" to false,
+                "senderPublicKey" to adminProfile.publicKey,
+                "readBy" to listOf(uid),
+                "deleted" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            docRef.collection("messages").document(msgId).set(msgPayload).await()
+
+            path = "chats/${thread.id}"
+            docRef.update(
+                mapOf(
+                    "lastCiphertext" to encrypted.ciphertextBase64,
+                    "lastIv" to encrypted.ivBase64,
+                    "lastMessageType" to "text",
+                    "lastSenderUid" to uid,
+                    "lastMessageAt" to FieldValue.serverTimestamp(),
+                    "typingUid" to null,
+                    "typingName" to null,
+                    "typingAt" to null,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+
+            Result.success(thread)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun postOfficialAdminStatus(
+        text: String,
+        bgColorIndex: Int,
+    ): Result<Unit> {
+        var path = "statuses"
+        return try {
+            val uid = requireUserId()
+            val cleanText = text.trim().take(400)
+            require(cleanText.isNotEmpty()) { "Status announcement cannot be empty" }
+            val id = "st_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            path = "statuses/$id"
+            db.collection("statuses").document(id).set(
+                mapOf(
+                    "userId" to uid,
+                    "authorName" to OFFICIAL_ADMIN_SENDER,
+                    "authorColor" to 3L,
+                    "statusType" to "text",
+                    "text" to cleanText,
+                    "bgColorIndex" to bgColorIndex.coerceIn(0, 7).toLong(),
+                    "discoverable" to true,
+                    "viewerUids" to emptyList<String>(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminUpdatePlatformConfig(config: PlatformConfig): Result<Unit> {
+        val path = "platform_config/global"
+        return try {
+            requireUserId()
+            val safeSeverity = if (config.bannerSeverity == "alert") "alert" else "info"
+            val safeSlowMode = if (config.slowModeSeconds in listOf(0L, 5L, 15L, 30L, 60L)) config.slowModeSeconds else 0L
+            val safeLatestVer = config.latestVersionCode.coerceIn(1L, 999_999L)
+            val safeMinVer = config.minRequiredVersionCode.coerceIn(1L, 999_999L)
+            val rawUrl = config.updateUrl.trim().take(300)
+            val safeUpdateUrl = if (rawUrl.startsWith("https://", ignoreCase = true)) rawUrl else ""
+            db.collection("platform_config").document("global").set(
+                mapOf(
+                    "bannerText" to config.bannerText.trim().take(240),
+                    "bannerSeverity" to safeSeverity,
+                    "allowStories" to config.allowStories,
+                    "allowCalls" to config.allowCalls,
+                    "allowBurnMessages" to config.allowBurnMessages,
+                    "allowBroadcasts" to config.allowBroadcasts,
+                    "maintenanceMode" to config.maintenanceMode,
+                    "suspendedUids" to config.suspendedUids.distinct().take(200),
+                    "slowModeSeconds" to safeSlowMode,
+                    "latestVersionCode" to safeLatestVer,
+                    "minRequiredVersionCode" to safeMinVer,
+                    "updateWarningMessage" to config.updateWarningMessage.trim().take(280),
+                    "updateUrl" to safeUpdateUrl,
+                    "appKillSwitch" to config.appKillSwitch,
+                    "killSwitchMessage" to config.killSwitchMessage.trim().take(280),
+                    "updatedBy" to OFFICIAL_ADMIN_SENDER,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordAdminAuditEvent(
+        action: String,
+        category: String,
+        severity: String,
+        targetLabel: String,
+        summary: String,
+    ): Result<Unit> {
+        var path = "admin_audit_logs"
+        return try {
+            val uid = requireUserId()
+            val eventId = "evt_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            path = "admin_audit_logs/$eventId"
+            val safeCategory = if (category in listOf("moderation", "comms", "controls")) category else "moderation"
+            val safeSeverity = if (severity in listOf("info", "warning", "critical")) severity else "info"
+            db.collection("admin_audit_logs").document(eventId).set(
+                mapOf(
+                    "action" to action.trim().take(60).ifBlank { "ADMIN_ACTION" },
+                    "category" to safeCategory,
+                    "severity" to safeSeverity,
+                    "actorUid" to uid,
+                    "actorName" to OFFICIAL_ADMIN_SENDER,
+                    "targetLabel" to targetLabel.trim().take(120),
+                    "summary" to summary.trim().take(300).ifBlank { action.take(60) },
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAdminAuditEvent(eventId: String): Result<Unit> {
+        val path = "admin_audit_logs/$eventId"
+        return try {
+            requireUserId()
+            db.collection("admin_audit_logs").document(eventId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun sanitizeHandle(raw: String): String {
         val cleaned = raw.lowercase().replace(Regex("[^a-z0-9_]"), "_").replace(Regex("_+"), "_").trim('_')
-        return if (cleaned.length >= 3) cleaned.take(32) else "elo_zino"
+        return if (cleaned.length >= 3) cleaned.take(32) else "elzi_user"
     }
 }

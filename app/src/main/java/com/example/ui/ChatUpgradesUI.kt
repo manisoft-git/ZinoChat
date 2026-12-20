@@ -7,6 +7,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -100,6 +102,8 @@ fun ChatSearchBar(
     query: String,
     matchCount: Int,
     activeMatchIndex: Int,
+    activeFilter: String = "all",
+    onFilterChange: (String) -> Unit = {},
     onQueryChange: (String) -> Unit,
     onPrevMatch: () -> Unit,
     onNextMatch: () -> Unit,
@@ -112,66 +116,90 @@ fun ChatSearchBar(
         tonalElevation = 3.dp,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .testTag("in_chat_search_input"),
-                placeholder = { Text("Search messages…", style = MaterialTheme.typography.bodySmall) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                trailingIcon = {
-                    if (query.isNotBlank()) {
-                        Text(
-                            text = if (matchCount == 0) "0/0" else "${activeMatchIndex + 1}/$matchCount",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(end = 8.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("in_chat_search_input"),
+                    placeholder = { Text("Search messages…", style = MaterialTheme.typography.bodySmall) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
                         )
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(20.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                ),
-            )
-            IconButton(
-                onClick = onPrevMatch,
-                enabled = matchCount > 0,
-                modifier = Modifier.testTag("in_chat_search_prev"),
-            ) {
-                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous match")
+                    },
+                    trailingIcon = {
+                        if (query.isNotBlank() || activeFilter != "all") {
+                            Text(
+                                text = if (matchCount == 0) "0/0" else "${activeMatchIndex + 1}/$matchCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(20.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                    ),
+                )
+                IconButton(
+                    onClick = onPrevMatch,
+                    enabled = matchCount > 0,
+                    modifier = Modifier.testTag("in_chat_search_prev"),
+                ) {
+                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous match")
+                }
+                IconButton(
+                    onClick = onNextMatch,
+                    enabled = matchCount > 0,
+                    modifier = Modifier.testTag("in_chat_search_next"),
+                ) {
+                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next match")
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("in_chat_search_close"),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close search")
+                }
             }
-            IconButton(
-                onClick = onNextMatch,
-                enabled = matchCount > 0,
-                modifier = Modifier.testTag("in_chat_search_next"),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next match")
-            }
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier.testTag("in_chat_search_close"),
-            ) {
-                Icon(Icons.Filled.Close, contentDescription = "Close search")
+                listOf(
+                    "all" to "All",
+                    "photos" to "Photos",
+                    "voice" to "Voice",
+                    "files" to "Files",
+                    "links" to "Links",
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = activeFilter == key,
+                        onClick = { onFilterChange(key) },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("in_chat_search_filter_$key"),
+                    )
+                }
             }
         }
     }

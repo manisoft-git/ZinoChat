@@ -13,17 +13,27 @@ import com.example.data.ChatThread
 import com.example.data.DecryptedMessage
 import com.example.data.DirectoryProfile
 import com.example.data.ElziMessageFormatter
+import com.example.data.ElziNotificationManager
 import com.example.data.ElziRepository
+import com.example.data.GhostPrivacyStore
+import com.example.data.MANISOFT_ADMIN_EMAIL
 import com.example.data.MediaProcessor
 import com.example.data.NetworkMonitor
+import com.example.data.OFFICIAL_ADMIN_SENDER
+import com.example.data.PlatformConfig
 import com.example.data.RawCipherRecord
 import com.example.data.ReplyContext
 import com.example.data.StarredMessage
 import com.example.data.StatusUpdate
 import com.example.data.UiState
 import com.example.data.UserAccount
+import com.example.data.UserReport
 import com.example.data.VaultStats
 import com.example.data.VoiceNoteManager
+import com.example.data.sanitizeLegacyBrandText
+import java.util.UUID
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -51,6 +61,7 @@ class ElziViewModel(
     private val mediaProcessor: MediaProcessor,
     val voiceNoteManager: VoiceNoteManager,
     networkMonitor: NetworkMonitor,
+    private val notificationManager: ElziNotificationManager,
     val currentUserId: String,
 ) : ViewModel() {
 
@@ -78,6 +89,17 @@ class ElziViewModel(
     private val _rawCipherRecords = MutableStateFlow<List<RawCipherRecord>>(emptyList())
     val rawCipherRecords: StateFlow<List<RawCipherRecord>> = _rawCipherRecords.asStateFlow()
 
+    private val _pendingMessages = MutableStateFlow<Map<String, List<DecryptedMessage>>>(emptyMap())
+
+    private val _globalSearchResults = MutableStateFlow<List<com.example.data.GlobalSearchMatch>>(emptyList())
+    val globalSearchResults: StateFlow<List<com.example.data.GlobalSearchMatch>> = _globalSearchResults.asStateFlow()
+
+    private val _isSearchingGlobal = MutableStateFlow(false)
+    val isSearchingGlobal: StateFlow<Boolean> = _isSearchingGlobal.asStateFlow()
+
+    private val _pendingJumpToMessageId = MutableStateFlow<String?>(null)
+    val pendingJumpToMessageId: StateFlow<String?> = _pendingJumpToMessageId.asStateFlow()
+
     val playingVoiceMessageId: StateFlow<String?> = voiceNoteManager.playingMessageId
     val voicePlaybackSpeed: StateFlow<Float> = voiceNoteManager.playbackSpeed
 
@@ -87,6 +109,15 @@ class ElziViewModel(
 
     private var recordingTimerJob: Job? = null
     private var typingDebounceJob: Job? = null
+    private var globalSearchJob: Job? = null
+
+    @Volatile
+    private var isAppInForeground: Boolean = true
+    private var chatsNotificationHydrated: Boolean = false
+    private val lastNotifiedChatTs = mutableMapOf<String, Long>()
+    private var lastNotifiedCallId: String? = null
+    private var reportsNotificationHydrated: Boolean = false
+    private val knownReportIds = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
@@ -95,6 +126,112 @@ class ElziViewModel(
                     _identityKeys.value = resolvedKeys
                 }
                 .onFailure { Log.w(TAG, "Bootstrap warning: ${it.localizedMessage}") }
+        }
+        startNotificationWatchers()
+    }
+
+    fun setAppInForeground(foreground: Boolean) {
+        isAppInForeground = foreground
+        if (foreground) {
+            _selectedChatId.value?.let { notificationManager.cancelChatNotification(it) }
+        }
+    }
+
+    fun sendTestNotification() {
+        val posted = notificationManager.sendTestNotification(
+            stealthMode = userAccount.value?.stealthMode ?: false,
+        )
+        _statusBanner.value = if (posted) {
+            "Test notification sent — check your notification shade"
+        } else {
+            "Enable notification permission to receive alerts"
+        }
+    }
+
+    private fun startNotificationWatchers() {
+        viewModelScope.launch {
+            chatsState.collect { state ->
+                val list = (state as? UiState.Success)?.data ?: return@collect
+                if (!chatsNotificationHydrated) {
+                    list.forEach { item ->
+                        lastNotifiedChatTs[item.thread.id] = item.thread.lastMessageAtMs
+                    }
+                    chatsNotificationHydrated = true
+                    return@collect
+                }
+                val stealth = userAccount.value?.stealthMode ?: false
+                list.forEach { item ->
+                    val chatId = item.thread.id
+                    val ts = item.thread.lastMessageAtMs
+                    val prevTs = lastNotifiedChatTs[chatId] ?: 0L
+                    if (ts > prevTs) {
+                        lastNotifiedChatTs[chatId] = ts
+                        val isIncoming = item.thread.lastSenderUid.isNotBlank() &&
+                            item.thread.lastSenderUid != currentUserId
+                        val isViewingNow = isAppInForeground && _selectedChatId.value == chatId
+                        if (isIncoming && !item.isVault && !item.isMuted && !isViewingNow) {
+                            val isOfficial = item.thread.peerName == OFFICIAL_ADMIN_SENDER ||
+                                item.title == OFFICIAL_ADMIN_SENDER
+                            notificationManager.notifyIncomingMessage(
+                                chatId = chatId,
+                                chatTitle = item.title,
+                                senderName = item.title,
+                                rawPreview = item.decryptedPreview,
+                                isGroup = item.isGroup,
+                                isOfficial = isOfficial,
+                                stealthMode = stealth,
+                                timestampMs = ts,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            activeCallSession.collect { call ->
+                if (call != null && call.status == "ringing" && call.callerUid != currentUserId) {
+                    if (lastNotifiedCallId != call.id) {
+                        lastNotifiedCallId = call.id
+                        notificationManager.notifyIncomingCall(
+                            callId = call.id,
+                            callerName = call.callerName,
+                            callType = call.callType,
+                        )
+                    }
+                } else {
+                    lastNotifiedCallId?.let {
+                        notificationManager.cancelCallNotification(it)
+                        lastNotifiedCallId = null
+                    }
+                }
+            }
+        }
+
+        if (isManisoftAdmin) {
+            viewModelScope.launch {
+                userReports.collect { reports ->
+                    if (!reportsNotificationHydrated) {
+                        if (reports.isNotEmpty()) {
+                            knownReportIds.addAll(reports.map { it.id })
+                            reportsNotificationHydrated = true
+                        }
+                        return@collect
+                    }
+                    reports.forEach { report ->
+                        if (report.id !in knownReportIds) {
+                            knownReportIds.add(report.id)
+                            if (report.status == "open") {
+                                notificationManager.notifyAdminNewReport(
+                                    reportId = report.id,
+                                    reportedName = report.reportedName,
+                                    reason = report.reason,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -134,8 +271,37 @@ class ElziViewModel(
     val ownProfile: StateFlow<DirectoryProfile?> = repository.observeOwnDirectory(currentUserId)
         .safeCatchDefault(null, "ownProfile")
 
+    val isManisoftAdmin: Boolean
+        get() {
+            val user = Firebase.auth.currentUser
+            return user?.email?.equals(MANISOFT_ADMIN_EMAIL, ignoreCase = true) == true &&
+                user.isEmailVerified
+        }
+
     val directoryState: StateFlow<UiState<List<DirectoryProfile>>> = repository.observeDirectory(currentUserId)
         .toUiState("Unable to load people directory")
+
+    val adminDirectoryUsers: StateFlow<List<DirectoryProfile>> = (
+        if (isManisoftAdmin) {
+            repository.observeAllDirectoryForAdmin(currentUserId)
+        } else {
+            repository.observeDirectory(currentUserId)
+        }
+    ).safeCatchDefault(emptyList(), "adminDirectoryUsers")
+
+    val userReports: StateFlow<List<UserReport>> = repository.observeReports(currentUserId, isManisoftAdmin)
+        .safeCatchDefault(emptyList(), "userReports")
+
+    val adminAuditLogs: StateFlow<List<com.example.data.AdminAuditEvent>> =
+        repository.observeAdminAuditLogs(currentUserId, isManisoftAdmin)
+            .safeCatchDefault(emptyList(), "adminAuditLogs")
+
+    val adminGroups: StateFlow<List<ChatThread>> =
+        repository.observeAllGroupsForAdmin(currentUserId, isManisoftAdmin)
+            .safeCatchDefault(emptyList(), "adminGroups")
+
+    val platformConfig: StateFlow<PlatformConfig> = repository.observePlatformConfig(currentUserId)
+        .safeCatchDefault(PlatformConfig(), "platformConfig")
 
     val statusesState: StateFlow<UiState<List<StatusUpdate>>> = repository.observeActiveStatuses(currentUserId)
         .toUiState("Unable to load updates")
@@ -256,6 +422,7 @@ class ElziViewModel(
                                     livePeerPublicKey = chatItem.peerPublicKey,
                                     messageSenderPublicKey = msg.senderPublicKey,
                                     keys = keys,
+                                    messageParticipantUids = msg.participantUids,
                                 )
                                 var winningKey: SecretKey? = null
                                 var decryptedText: String? = null
@@ -307,6 +474,7 @@ class ElziViewModel(
                                     pendingSync = false,
                                     encryptedVerified = decryptedText != null,
                                     createdAtMs = msg.createdAtMs,
+                                    replyToId = msg.replyToId,
                                 )
                             }
                         }
@@ -321,6 +489,22 @@ class ElziViewModel(
                         Log.w(TAG, "Messages stream error", root)
                         emit(UiState.Error(root.message ?: "Unable to read messages"))
                     }
+                    .combine(_pendingMessages) { remoteState, pendingMap ->
+                        val pendingForChat = pendingMap[chatItem.thread.id].orEmpty()
+                        if (pendingForChat.isEmpty()) {
+                            remoteState
+                        } else if (remoteState is UiState.Success) {
+                            val syncedIds = remoteState.data.mapTo(HashSet()) { it.id }
+                            val stillPending = pendingForChat.filterNot { it.id in syncedIds }
+                            if (stillPending.isEmpty()) {
+                                remoteState
+                            } else {
+                                UiState.Success((remoteState.data + stillPending).sortedBy { it.createdAtMs })
+                            }
+                        } else {
+                            remoteState
+                        }
+                    }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
@@ -328,10 +512,84 @@ class ElziViewModel(
     fun selectChat(chatId: String?) {
         voiceNoteManager.stopPlayback()
         _selectedChatId.value = chatId
+        if (!chatId.isNullOrBlank()) {
+            notificationManager.cancelChatNotification(chatId)
+        }
+    }
+
+    fun jumpToChatMessage(chatId: String, messageId: String) {
+        voiceNoteManager.stopPlayback()
+        _pendingJumpToMessageId.value = messageId
+        _selectedChatId.value = chatId
+        notificationManager.cancelChatNotification(chatId)
+    }
+
+    fun clearPendingJumpMessage() {
+        _pendingJumpToMessageId.value = null
     }
 
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
+        globalSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _globalSearchResults.value = emptyList()
+            _isSearchingGlobal.value = false
+            return
+        }
+        globalSearchJob = viewModelScope.launch {
+            _isSearchingGlobal.value = true
+            delay(220L)
+            val chats = (chatsState.value as? UiState.Success)?.data.orEmpty()
+            val lockedIds = com.example.data.ChatLockStore.lockedChatIds.value
+            val keys = _identityKeys.value
+            val qLower = trimmed.lowercase()
+            val matches = mutableListOf<com.example.data.GlobalSearchMatch>()
+
+            chats.filter { it.thread.id !in lockedIds }.take(18).forEach { chat ->
+                val encryptedMsgs = repository.fetchRecentMessagesForChat(chat.thread.id, 30L)
+                for (msg in encryptedMsgs) {
+                    if (msg.deleted || msg.ciphertext.isBlank() || msg.iv.isBlank()) continue
+                    val candidateKeys = buildCandidateSessionKeys(
+                        thread = chat.thread,
+                        livePeerPublicKey = chat.peerPublicKey,
+                        messageSenderPublicKey = msg.senderPublicKey,
+                        keys = keys,
+                        messageParticipantUids = msg.participantUids,
+                    )
+                    var decrypted: String? = null
+                    for (k in candidateKeys) {
+                        decrypted = cryptoManager.decryptText(msg.ciphertext, msg.iv, k)
+                        if (decrypted != null) break
+                    }
+                    if (decrypted.isNullOrBlank()) continue
+                    // Privacy guard: never surface hidden secrets from Burn-After-Reading or Whisper messages
+                    if (ElziMessageFormatter.parseBurnMessage(decrypted) != null ||
+                        ElziMessageFormatter.parseWhisper(decrypted) != null ||
+                        ElziMessageFormatter.isViewOnceCaption(decrypted)
+                    ) continue
+
+                    val searchableText = ElziMessageFormatter.formatChatListPreview(decrypted)
+                    if (searchableText.lowercase().contains(qLower) || decrypted.lowercase().contains(qLower)) {
+                        matches.add(
+                            com.example.data.GlobalSearchMatch(
+                                chatId = chat.thread.id,
+                                chatTitle = chat.title,
+                                messageId = msg.id,
+                                senderName = sanitizeLegacyBrandText(msg.senderName),
+                                snippet = searchableText.take(140),
+                                createdAtMs = msg.createdAtMs,
+                                avatarColorIndex = chat.avatarColorIndex,
+                                isGroup = chat.isGroup,
+                                isVault = chat.isVault,
+                            )
+                        )
+                    }
+                }
+            }
+            _globalSearchResults.value = matches.sortedByDescending { it.createdAtMs }.take(30)
+            _isSearchingGlobal.value = false
+        }
     }
 
     fun clearBanner() {
@@ -372,7 +630,138 @@ class ElziViewModel(
         }
     }
 
+    fun updateGroupSettings(
+        chat: ChatThread,
+        groupName: String,
+        groupColor: Int,
+        groupDescription: String,
+        adminOnlyPosting: Boolean,
+        groupSlowModeSeconds: Long,
+    ) {
+        viewModelScope.launch {
+            repository.updateGroupSettings(
+                chatId = chat.id,
+                groupName = groupName,
+                groupColor = groupColor,
+                groupDescription = groupDescription,
+                adminOnlyPosting = adminOnlyPosting,
+                groupSlowModeSeconds = groupSlowModeSeconds,
+            ).onSuccess {
+                _statusBanner.value = "Group settings updated"
+            }.onFailure {
+                _statusBanner.value = it.localizedMessage ?: "Only group admins can update settings"
+            }
+        }
+    }
+
+    fun toggleGroupMemberAdmin(chat: ChatThread, targetUid: String, targetName: String) {
+        if (targetUid == chat.creatorUid) {
+            _statusBanner.value = "Group creator always keeps admin privileges"
+            return
+        }
+        val currentAdmins = chat.effectiveAdminUids
+        val alreadyAdmin = targetUid in currentAdmins
+        val nextAdmins = if (alreadyAdmin) {
+            currentAdmins.filterNot { it == targetUid }
+        } else {
+            (currentAdmins + targetUid).distinct()
+        }
+        viewModelScope.launch {
+            repository.updateGroupMembersAndAdmins(
+                chatId = chat.id,
+                participantUids = chat.participantUids,
+                adminUids = nextAdmins,
+            ).onSuccess {
+                _statusBanner.value = if (alreadyAdmin) {
+                    "Removed admin role from $targetName"
+                } else {
+                    "Promoted $targetName to Group Admin"
+                }
+            }.onFailure {
+                _statusBanner.value = it.localizedMessage ?: "Unable to update admin role"
+            }
+        }
+    }
+
+    fun addGroupMembers(chat: ChatThread, newMembers: List<DirectoryProfile>) {
+        if (newMembers.isEmpty()) return
+        val nextParticipants = (chat.participantUids + newMembers.map { it.userId }).distinct().take(20)
+        viewModelScope.launch {
+            repository.updateGroupMembersAndAdmins(
+                chatId = chat.id,
+                participantUids = nextParticipants,
+                adminUids = chat.effectiveAdminUids,
+            ).onSuccess {
+                val addedCount = (nextParticipants.size - chat.participantUids.size).coerceAtLeast(1)
+                _statusBanner.value = "Added $addedCount ${if (addedCount == 1) "member" else "members"} to group"
+            }.onFailure {
+                _statusBanner.value = it.localizedMessage ?: "Unable to add members"
+            }
+        }
+    }
+
+    fun removeGroupMember(chat: ChatThread, targetUid: String, targetName: String) {
+        if (targetUid == chat.creatorUid) {
+            _statusBanner.value = "Group creator cannot be removed"
+            return
+        }
+        val nextParticipants = chat.participantUids.filterNot { it == targetUid }
+        if (nextParticipants.isEmpty()) return
+        val nextAdmins = chat.effectiveAdminUids.filter { it in nextParticipants }
+        viewModelScope.launch {
+            repository.updateGroupMembersAndAdmins(
+                chatId = chat.id,
+                participantUids = nextParticipants,
+                adminUids = nextAdmins,
+            ).onSuccess {
+                _statusBanner.value = "Removed $targetName from group"
+            }.onFailure {
+                _statusBanner.value = it.localizedMessage ?: "Unable to remove member"
+            }
+        }
+    }
+
+    fun leaveGroup(chat: ChatThread) {
+        viewModelScope.launch {
+            repository.leaveGroupChat(chat)
+                .onSuccess {
+                    if (_selectedChatId.value == chat.id) {
+                        _selectedChatId.value = null
+                    }
+                    _statusBanner.value = "Left ${chat.groupName ?: "group"}"
+                }
+                .onFailure {
+                    _statusBanner.value = it.localizedMessage ?: "Unable to leave group"
+                }
+        }
+    }
+
     // --- ENCRYPTED MESSAGING ---
+
+    private val lastSentByChatMs = mutableMapOf<String, Long>()
+
+    val isCurrentUserSuspended: Boolean
+        get() = !isManisoftAdmin && (currentUserId in platformConfig.value.suspendedUids)
+
+    private fun isBlockedByGroupAdminLock(chatItem: ChatListItem): Boolean {
+        return chatItem.isGroup &&
+            chatItem.thread.isAdminOnlyPosting &&
+            !chatItem.thread.isUserGroupAdmin(currentUserId) &&
+            !isManisoftAdmin
+    }
+
+    private fun checkSlowModeRemainingSec(chatItem: ChatListItem): Int {
+        if (isManisoftAdmin || chatItem.isVault) return 0
+        if (chatItem.isGroup && chatItem.thread.isUserGroupAdmin(currentUserId) && platformConfig.value.slowModeSeconds <= 0L) {
+            return 0
+        }
+        val slowSec = maxOf(platformConfig.value.slowModeSeconds, chatItem.thread.effectiveGroupSlowModeSeconds)
+        if (slowSec <= 0L) return 0
+        val lastMs = lastSentByChatMs[chatItem.thread.id] ?: return 0
+        val elapsedMs = System.currentTimeMillis() - lastMs
+        val remainingMs = (slowSec * 1000L) - elapsedMs
+        return if (remainingMs > 0L) ((remainingMs + 999L) / 1000L).toInt() else 0
+    }
 
     fun sendTextMessage(
         chatItem: ChatListItem,
@@ -380,17 +769,108 @@ class ElziViewModel(
         replyTo: ReplyContext? = null,
         forwarded: Boolean = false,
     ) {
-        val me = ownProfile.value ?: return
-        val keys = _identityKeys.value
-        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys) ?: run {
-            _statusBanner.value = "Unable to establish secure session."
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
             return
         }
+        val cfg = platformConfig.value
+        if (cfg.maintenanceMode && !isManisoftAdmin) {
+            _statusBanner.value = "Elzi is in temporary maintenance mode"
+            return
+        }
+        if (isBlockedByGroupAdminLock(chatItem)) {
+            _statusBanner.value = "Only group admins can send messages in this group"
+            return
+        }
+        val waitSec = checkSlowModeRemainingSec(chatItem)
+        if (waitSec > 0) {
+            _statusBanner.value = "Slow mode active — please wait ${waitSec}s before sending"
+            return
+        }
+        val cleanText = plaintext.trim()
+        if (cleanText.isEmpty()) return
+        val me = ownProfile.value ?: return
+        val keys = _identityKeys.value
+        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys)
+        val clientId = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        val nowMs = System.currentTimeMillis()
+        lastSentByChatMs[chatItem.thread.id] = nowMs
+        val optimistic = DecryptedMessage(
+            id = clientId,
+            chatId = chatItem.thread.id,
+            senderUid = currentUserId,
+            senderName = me.displayName.ifBlank { "Elzi User" },
+            messageType = "text",
+            plaintext = cleanText,
+            decryptedMediaBytes = null,
+            mediaWidth = 0,
+            mediaHeight = 0,
+            mediaMimeType = "",
+            mediaFileName = "",
+            mediaDurationSec = 0,
+            replyToSender = replyTo?.senderName,
+            replyToSnippet = replyTo?.snippet,
+            reactions = emptyMap(),
+            edited = false,
+            forwarded = forwarded,
+            readBy = listOf(currentUserId),
+            deleted = false,
+            pendingSync = true,
+            encryptedVerified = true,
+            createdAtMs = nowMs,
+            replyToId = replyTo?.messageId,
+        )
+        enqueuePendingMessage(chatItem.thread.id, optimistic)
         viewModelScope.launch {
             repository.sendEncryptedText(
-                chatItem.thread, me, plaintext, sessionKey, cryptoManager, replyTo, forwarded, keys.publicKeyBase64
-            ).onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to send message" }
+                chat = chatItem.thread,
+                sender = me,
+                plaintext = cleanText,
+                sessionKey = sessionKey,
+                cryptoManager = cryptoManager,
+                replyTo = replyTo,
+                forwarded = forwarded,
+                senderPublicKey = keys.publicKeyBase64,
+                clientMessageId = clientId,
+            ).onSuccess {
+                dequeuePendingMessage(chatItem.thread.id, clientId)
+            }.onFailure {
+                dequeuePendingMessage(chatItem.thread.id, clientId)
+                _statusBanner.value = it.localizedMessage ?: "Failed to send message"
+            }
         }
+    }
+
+    fun sendBurnMessage(
+        chatItem: ChatListItem,
+        durationSec: Int,
+        plaintext: String,
+        replyTo: ReplyContext? = null,
+    ) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        if (!platformConfig.value.allowBurnMessages && !isManisoftAdmin) {
+            _statusBanner.value = "Burn-After-Reading messages are currently paused by Mani\$oft"
+            return
+        }
+        val encoded = ElziMessageFormatter.encodeBurnMessage(durationSec, plaintext)
+        sendTextMessage(chatItem, encoded, replyTo = replyTo, forwarded = false)
+    }
+
+    private fun enqueuePendingMessage(chatId: String, msg: DecryptedMessage) {
+        val current = _pendingMessages.value.toMutableMap()
+        val list = current[chatId].orEmpty() + msg
+        current[chatId] = list
+        _pendingMessages.value = current
+    }
+
+    private fun dequeuePendingMessage(chatId: String, msgId: String) {
+        val current = _pendingMessages.value.toMutableMap()
+        val remaining = current[chatId].orEmpty().filterNot { it.id == msgId }
+        if (remaining.isEmpty()) current.remove(chatId) else current[chatId] = remaining
+        _pendingMessages.value = current
     }
 
     fun sendEncryptedPoll(
@@ -430,11 +910,100 @@ class ElziViewModel(
         sendTextMessage(chatItem, encoded, replyTo = null, forwarded = false)
     }
 
+    fun sendTicTacToeGame(chatItem: ChatListItem) {
+        val me = ownProfile.value ?: return
+        val encoded = ElziMessageFormatter.encodeTicTacToe(me.userId, me.displayName)
+        sendTextMessage(chatItem, encoded, replyTo = null, forwarded = false)
+    }
+
+    fun sendBillSplit(
+        chatItem: ChatListItem,
+        title: String,
+        currency: String,
+        totalAmount: Double,
+        splitCount: Int,
+    ) {
+        val encoded = ElziMessageFormatter.encodeBillSplit(title, currency, totalAmount, splitCount)
+        sendTextMessage(chatItem, encoded, replyTo = null, forwarded = false)
+    }
+
+    fun sendCountdown(
+        chatItem: ChatListItem,
+        title: String,
+        targetEpochMs: Long,
+    ) {
+        val encoded = ElziMessageFormatter.encodeCountdown(title, targetEpochMs)
+        sendTextMessage(chatItem, encoded, replyTo = null, forwarded = false)
+    }
+
+    fun sendQuiz(
+        chatItem: ChatListItem,
+        question: String,
+        options: List<String>,
+        correctIndex: Int,
+    ) {
+        val encoded = ElziMessageFormatter.encodeQuiz(question, options, correctIndex)
+        sendTextMessage(chatItem, encoded, replyTo = null, forwarded = false)
+    }
+
+    fun broadcastTextMessage(targets: List<ChatListItem>, plaintext: String) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val cfg = platformConfig.value
+        if ((cfg.maintenanceMode || !cfg.allowBroadcasts) && !isManisoftAdmin) {
+            _statusBanner.value = "Multi-chat broadcasts are temporarily paused by Mani\$oft"
+            return
+        }
+        val clean = plaintext.trim()
+        if (clean.isEmpty() || targets.isEmpty()) return
+        val me = ownProfile.value ?: return
+        val keys = _identityKeys.value
+        viewModelScope.launch {
+            var sentCount = 0
+            targets.forEach { target ->
+                val sessionKey = resolveSessionKey(target.thread, target.peerPublicKey, keys)
+                repository.sendEncryptedText(
+                    target.thread,
+                    me,
+                    clean,
+                    sessionKey,
+                    cryptoManager,
+                    null,
+                    false,
+                    keys.publicKeyBase64,
+                ).onSuccess { sentCount++ }
+            }
+            if (sentCount > 0) {
+                _statusBanner.value = "Broadcast sent to $sentCount ${if (sentCount == 1) "chat" else "chats"}"
+            }
+        }
+    }
+
     fun sendPhotoFromUri(chatItem: ChatListItem, uri: Uri, caption: String, replyTo: ReplyContext? = null) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        if (platformConfig.value.maintenanceMode && !isManisoftAdmin) {
+            _statusBanner.value = "Elzi is in temporary maintenance mode"
+            return
+        }
+        if (isBlockedByGroupAdminLock(chatItem)) {
+            _statusBanner.value = "Only group admins can send messages in this group"
+            return
+        }
+        val waitSec = checkSlowModeRemainingSec(chatItem)
+        if (waitSec > 0) {
+            _statusBanner.value = "Slow mode active — please wait ${waitSec}s before sending"
+            return
+        }
         val me = ownProfile.value ?: return
         val keys = _identityKeys.value
         val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys) ?: return
         val dataSaver = userAccount.value?.dataSaverEnabled ?: false
+        lastSentByChatMs[chatItem.thread.id] = System.currentTimeMillis()
         viewModelScope.launch {
             _isSendingMedia.value = true
             mediaProcessor.prepareFromUri(uri, dataSaver)
@@ -449,10 +1018,28 @@ class ElziViewModel(
     }
 
     fun sendPhotoFromBitmap(chatItem: ChatListItem, bitmap: Bitmap, caption: String, replyTo: ReplyContext? = null) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        if (platformConfig.value.maintenanceMode && !isManisoftAdmin) {
+            _statusBanner.value = "Elzi is in temporary maintenance mode"
+            return
+        }
+        if (isBlockedByGroupAdminLock(chatItem)) {
+            _statusBanner.value = "Only group admins can send messages in this group"
+            return
+        }
+        val waitSec = checkSlowModeRemainingSec(chatItem)
+        if (waitSec > 0) {
+            _statusBanner.value = "Slow mode active — please wait ${waitSec}s before sending"
+            return
+        }
         val me = ownProfile.value ?: return
         val keys = _identityKeys.value
         val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys) ?: return
         val dataSaver = userAccount.value?.dataSaverEnabled ?: false
+        lastSentByChatMs[chatItem.thread.id] = System.currentTimeMillis()
         viewModelScope.launch {
             _isSendingMedia.value = true
             mediaProcessor.prepareFromBitmap(bitmap, dataSaver)
@@ -467,9 +1054,27 @@ class ElziViewModel(
     }
 
     fun sendDocumentFromUri(chatItem: ChatListItem, uri: Uri, replyTo: ReplyContext? = null) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        if (platformConfig.value.maintenanceMode && !isManisoftAdmin) {
+            _statusBanner.value = "Elzi is in temporary maintenance mode"
+            return
+        }
+        if (isBlockedByGroupAdminLock(chatItem)) {
+            _statusBanner.value = "Only group admins can send messages in this group"
+            return
+        }
+        val waitSec = checkSlowModeRemainingSec(chatItem)
+        if (waitSec > 0) {
+            _statusBanner.value = "Slow mode active — please wait ${waitSec}s before sending"
+            return
+        }
         val me = ownProfile.value ?: return
         val keys = _identityKeys.value
         val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys) ?: return
+        lastSentByChatMs[chatItem.thread.id] = System.currentTimeMillis()
         viewModelScope.launch {
             _isSendingMedia.value = true
             mediaProcessor.prepareDocumentFromUri(uri)
@@ -521,9 +1126,31 @@ class ElziViewModel(
         recordingTimerJob?.cancel()
         _isRecordingVoice.value = false
         _recordingSeconds.value = 0
+        if (isCurrentUserSuspended) {
+            voiceNoteManager.cancelRecording()
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        if (platformConfig.value.maintenanceMode && !isManisoftAdmin) {
+            voiceNoteManager.cancelRecording()
+            _statusBanner.value = "Elzi is in temporary maintenance mode"
+            return
+        }
+        if (isBlockedByGroupAdminLock(chatItem)) {
+            voiceNoteManager.cancelRecording()
+            _statusBanner.value = "Only group admins can send messages in this group"
+            return
+        }
+        val waitSec = checkSlowModeRemainingSec(chatItem)
+        if (waitSec > 0) {
+            voiceNoteManager.cancelRecording()
+            _statusBanner.value = "Slow mode active — please wait ${waitSec}s before sending"
+            return
+        }
         val me = ownProfile.value ?: return
         val keys = _identityKeys.value
         val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys) ?: return
+        lastSentByChatMs[chatItem.thread.id] = System.currentTimeMillis()
 
         voiceNoteManager.stopAndReadRecording()
             .onSuccess { voiceNote ->
@@ -562,6 +1189,12 @@ class ElziViewModel(
         }
     }
 
+    fun playTicTacToeMove(message: DecryptedMessage, cellIndex: Int, symbol: String) {
+        viewModelScope.launch {
+            repository.playTicTacToeMove(message.chatId, message.id, message.reactions, cellIndex, symbol)
+        }
+    }
+
     fun editMessage(chatItem: ChatListItem, messageId: String, newPlaintext: String) {
         val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, _identityKeys.value) ?: return
         viewModelScope.launch {
@@ -572,6 +1205,7 @@ class ElziViewModel(
     }
 
     fun notifyTyping(chatId: String, active: Boolean) {
+        if (active && GhostPrivacyStore.settings.value.hideTypingIndicator) return
         val name = ownProfile.value?.displayName ?: return
         typingDebounceJob?.cancel()
         typingDebounceJob = viewModelScope.launch {
@@ -579,6 +1213,17 @@ class ElziViewModel(
             if (active) {
                 delay(4500L)
                 repository.setTypingStatus(chatId, name, false)
+            }
+        }
+    }
+
+    fun syncGhostPresence(appearOffline: Boolean) {
+        viewModelScope.launch {
+            repository.setOnlinePresence(!appearOffline)
+            _statusBanner.value = if (appearOffline) {
+                "Ghost Presence on — you now appear offline"
+            } else {
+                "Online presence restored"
             }
         }
     }
@@ -642,6 +1287,7 @@ class ElziViewModel(
 
     fun markVisibleMessagesRead(chatId: String, messages: List<DecryptedMessage>) {
         if (userAccount.value?.readReceiptsEnabled == false) return
+        if (GhostPrivacyStore.settings.value.ghostReadMode) return
         val unreadIds = messages
             .filter { !it.deleted && it.senderUid != currentUserId && currentUserId !in it.readBy }
             .map { it.id }
@@ -653,9 +1299,31 @@ class ElziViewModel(
         viewModelScope.launch { repository.recallMessage(chatId, messageId) }
     }
 
+    fun recallMessages(chatId: String, messageIds: List<String>) {
+        if (messageIds.isEmpty()) return
+        viewModelScope.launch {
+            var recalled = 0
+            messageIds.distinct().forEach { id ->
+                if (repository.recallMessage(chatId, id).isSuccess) recalled++
+            }
+            if (recalled > 0) {
+                _statusBanner.value = "Recalled $recalled ${if (recalled == 1) "message" else "messages"}"
+            }
+        }
+    }
+
     // --- 24-HOUR STATUS / STORIES ---
 
     fun postTextStatus(text: String, bgColorIndex: Int) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val cfg = platformConfig.value
+        if ((cfg.maintenanceMode || !cfg.allowStories) && !isManisoftAdmin) {
+            _statusBanner.value = "Stories posting is temporarily paused by Mani\$oft"
+            return
+        }
         val me = ownProfile.value ?: return
         viewModelScope.launch {
             repository.postTextStatus(me, text, bgColorIndex)
@@ -665,6 +1333,15 @@ class ElziViewModel(
     }
 
     fun postImageStatus(uri: Uri, caption: String) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val cfg = platformConfig.value
+        if ((cfg.maintenanceMode || !cfg.allowStories) && !isManisoftAdmin) {
+            _statusBanner.value = "Stories posting is temporarily paused by Mani\$oft"
+            return
+        }
         val me = ownProfile.value ?: return
         val dataSaver = userAccount.value?.dataSaverEnabled ?: false
         viewModelScope.launch {
@@ -695,6 +1372,15 @@ class ElziViewModel(
     // --- VOICE & VIDEO CALLS ---
 
     fun startCall(peerUid: String, peerName: String, callType: String) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val cfg = platformConfig.value
+        if ((cfg.maintenanceMode || !cfg.allowCalls) && !isManisoftAdmin) {
+            _statusBanner.value = "Calling is temporarily paused by Mani\$oft"
+            return
+        }
         val me = ownProfile.value ?: return
         viewModelScope.launch {
             repository.startCall(me.displayName, peerUid, peerName, callType)
@@ -717,13 +1403,439 @@ class ElziViewModel(
         }
     }
 
-    // --- SECRET MANI$OFT CONTROL PANEL SETTINGS ---
+    // --- USER REPORTS & SECRET MANI$OFT EXECUTIVE COMMAND CENTER ---
 
     fun updateSecretPanelSettings(newPin: String, stealthMode: Boolean) {
         viewModelScope.launch {
             repository.updateSecretPanelSettings(newPin, stealthMode)
-                .onSuccess { _statusBanner.value = "Secret Panel updated" }
+                .onSuccess { _statusBanner.value = "Command Center security updated" }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Invalid passcode" }
+        }
+    }
+
+    fun submitUserReport(
+        reportedUid: String,
+        reportedName: String,
+        chatId: String?,
+        reason: String,
+        details: String,
+    ) {
+        val reporter = ownProfile.value ?: DirectoryProfile(
+            userId = currentUserId,
+            displayName = Firebase.auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Elzi User",
+        )
+        viewModelScope.launch {
+            repository.submitUserReport(
+                reporter = reporter,
+                reportedUid = reportedUid,
+                reportedName = reportedName,
+                chatId = chatId,
+                reason = reason,
+                details = details,
+            )
+                .onSuccess { _statusBanner.value = "Report sent to Mani\$oft Safety Team" }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to submit report" }
+        }
+    }
+
+    private fun logAdminAudit(
+        action: String,
+        category: String,
+        severity: String,
+        targetLabel: String,
+        summary: String,
+    ) {
+        if (!isManisoftAdmin) return
+        viewModelScope.launch {
+            repository.recordAdminAuditEvent(
+                action = action,
+                category = category,
+                severity = severity,
+                targetLabel = targetLabel,
+                summary = summary,
+            )
+        }
+    }
+
+    fun adminDeleteAuditLog(eventId: String) {
+        viewModelScope.launch {
+            repository.deleteAdminAuditEvent(eventId)
+                .onSuccess { _statusBanner.value = "Audit entry pruned" }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to delete audit entry" }
+        }
+    }
+
+    fun adminUpdateReportStatus(reportId: String, status: String, adminNote: String? = null) {
+        viewModelScope.launch {
+            repository.updateReportStatus(reportId, status, adminNote)
+                .onSuccess {
+                    val label = when (status) {
+                        "resolved" -> "Report marked resolved"
+                        "dismissed" -> "Report dismissed"
+                        else -> "Report reopened"
+                    }
+                    _statusBanner.value = label
+                    logAdminAudit(
+                        action = "REPORT_${status.uppercase()}",
+                        category = "moderation",
+                        severity = if (status == "resolved") "info" else "warning",
+                        targetLabel = reportId,
+                        summary = "$label${if (!adminNote.isNullOrBlank()) " — $adminNote" else ""}",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Admin privileges required" }
+        }
+    }
+
+    fun adminDeleteReport(reportId: String) {
+        viewModelScope.launch {
+            repository.deleteReport(reportId)
+                .onSuccess {
+                    _statusBanner.value = "Report removed"
+                    logAdminAudit(
+                        action = "DELETE_REPORT",
+                        category = "moderation",
+                        severity = "warning",
+                        targetLabel = reportId,
+                        summary = "Deleted safety report from queue.",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to delete report" }
+        }
+    }
+
+    fun adminDeleteUser(target: DirectoryProfile) {
+        viewModelScope.launch {
+            repository.adminDeleteUser(target.userId)
+                .onSuccess {
+                    _statusBanner.value = "Removed ${target.displayName} from Elzi"
+                    logAdminAudit(
+                        action = "DELETE_USER",
+                        category = "moderation",
+                        severity = "critical",
+                        targetLabel = "${target.displayName} (@${target.handle})",
+                        summary = "Permanently removed account and directory listing.",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to delete user" }
+        }
+    }
+
+    fun adminToggleUserVisibility(target: DirectoryProfile) {
+        val nextDiscoverable = !target.discoverable
+        val nextBio = if (nextDiscoverable) {
+            target.statusBio.removePrefix("[Hidden by Mani\$oft] ").ifBlank { "Hey there! I am using Elzi." }
+        } else {
+            "[Hidden by Mani\$oft] ${target.statusBio}".take(140)
+        }
+        viewModelScope.launch {
+            repository.adminSetUserDiscoverable(target.userId, nextDiscoverable, nextBio)
+                .onSuccess {
+                    _statusBanner.value = if (nextDiscoverable) {
+                        "${target.displayName} restored to directory"
+                    } else {
+                        "${target.displayName} suspended from directory"
+                    }
+                    logAdminAudit(
+                        action = if (nextDiscoverable) "RESTORE_USER" else "SUSPEND_USER",
+                        category = "moderation",
+                        severity = if (nextDiscoverable) "info" else "warning",
+                        targetLabel = "${target.displayName} (@${target.handle})",
+                        summary = if (nextDiscoverable) "Restored directory discoverability." else "Hidden from public directory.",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to update user visibility" }
+        }
+    }
+
+    fun adminDeleteStatus(statusId: String) {
+        viewModelScope.launch {
+            repository.adminDeleteStatus(statusId)
+                .onSuccess {
+                    _statusBanner.value = "Story removed by Mani\$oft"
+                    logAdminAudit(
+                        action = "DELETE_STORY",
+                        category = "moderation",
+                        severity = "warning",
+                        targetLabel = statusId,
+                        summary = "Moderated and removed active story update.",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to remove story" }
+        }
+    }
+
+    fun adminSendOfficialMessage(target: DirectoryProfile, plaintext: String) {
+        val adminProfile = ownProfile.value ?: DirectoryProfile(
+            userId = currentUserId,
+            displayName = OFFICIAL_ADMIN_SENDER,
+            publicKey = _identityKeys.value.publicKeyBase64,
+        )
+        viewModelScope.launch {
+            repository.sendOfficialAdminMessage(
+                adminProfile = adminProfile,
+                targetProfile = target,
+                plaintext = plaintext,
+                cryptoManager = cryptoManager,
+            )
+                .onSuccess {
+                    _statusBanner.value = "Sent as $OFFICIAL_ADMIN_SENDER to ${target.displayName}"
+                    logAdminAudit(
+                        action = "OFFICIAL_DM",
+                        category = "comms",
+                        severity = "info",
+                        targetLabel = "${target.displayName} (@${target.handle})",
+                        summary = "Sent official notice: ${plaintext.trim().take(120)}",
+                    )
+                }
+                .onFailure {
+                    _statusBanner.value = it.localizedMessage ?: "Unable to send official message"
+                }
+        }
+    }
+
+    fun adminBroadcastOfficialMessage(targets: List<DirectoryProfile>, plaintext: String) {
+        val clean = plaintext.trim()
+        val recipients = targets.filter { it.userId.isNotBlank() && it.userId != currentUserId }
+        if (clean.isEmpty() || recipients.isEmpty()) {
+            _statusBanner.value = "No target users available for official broadcast"
+            return
+        }
+        val adminProfile = ownProfile.value ?: DirectoryProfile(
+            userId = currentUserId,
+            displayName = OFFICIAL_ADMIN_SENDER,
+            publicKey = _identityKeys.value.publicKeyBase64,
+        )
+        viewModelScope.launch {
+            var delivered = 0
+            recipients.forEach { target ->
+                val res = repository.sendOfficialAdminMessage(
+                    adminProfile = adminProfile,
+                    targetProfile = target,
+                    plaintext = clean,
+                    cryptoManager = cryptoManager,
+                )
+                if (res.isSuccess) delivered++
+            }
+            if (delivered > 0) {
+                _statusBanner.value = "Official $OFFICIAL_ADMIN_SENDER notice sent to $delivered user${if (delivered == 1) "" else "s"}"
+                logAdminAudit(
+                    action = "OFFICIAL_BROADCAST",
+                    category = "comms",
+                    severity = "info",
+                    targetLabel = "$delivered users",
+                    summary = "Broadcasted notice: ${clean.take(120)}",
+                )
+            } else {
+                _statusBanner.value = "Unable to deliver official broadcast"
+            }
+        }
+    }
+
+    fun adminPostOfficialStatus(text: String, bgColorIndex: Int) {
+        viewModelScope.launch {
+            repository.postOfficialAdminStatus(text, bgColorIndex)
+                .onSuccess {
+                    _statusBanner.value = "Posted official $OFFICIAL_ADMIN_SENDER story"
+                    logAdminAudit(
+                        action = "OFFICIAL_STORY",
+                        category = "comms",
+                        severity = "info",
+                        targetLabel = "Global Stories Feed",
+                        summary = "Posted official story: ${text.trim().take(120)}",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to post official story" }
+        }
+    }
+
+    fun adminUpdatePlatformConfig(config: PlatformConfig) {
+        viewModelScope.launch {
+            repository.adminUpdatePlatformConfig(config)
+                .onSuccess {
+                    _statusBanner.value = "Live platform controls synced globally"
+                    val summaryParts = buildList {
+                        if (config.appKillSwitch) add("REMOTE KILL-SWITCH ON")
+                        if (config.minRequiredVersionCode > 1L) add("MinVer>=${config.minRequiredVersionCode}")
+                        if (config.latestVersionCode > 1L) add("WarnVer<${config.latestVersionCode}")
+                        if (config.maintenanceMode) add("Maintenance ON")
+                        if (config.slowModeSeconds > 0L) add("SlowMode=${config.slowModeSeconds}s")
+                        if (config.bannerText.isNotBlank()) add("Banner: \"${config.bannerText.take(60)}\"")
+                        add("Burn=${config.allowBurnMessages}, Stories=${config.allowStories}, Calls=${config.allowCalls}, Broadcasts=${config.allowBroadcasts}")
+                    }
+                    val actionLabel = when {
+                        config.appKillSwitch -> "APP_KILL_SWITCH"
+                        config.minRequiredVersionCode > 1L -> "VERSION_GATE_UPDATE"
+                        config.maintenanceMode -> "MAINTENANCE_MODE"
+                        else -> "UPDATE_PLATFORM_CONFIG"
+                    }
+                    val severityLabel = when {
+                        config.appKillSwitch || config.maintenanceMode -> "critical"
+                        config.minRequiredVersionCode > 1L || config.latestVersionCode > 1L -> "warning"
+                        else -> "info"
+                    }
+                    logAdminAudit(
+                        action = actionLabel,
+                        category = "controls",
+                        severity = severityLabel,
+                        targetLabel = "Global Config",
+                        summary = summaryParts.joinToString(" • "),
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Owner admin required" }
+        }
+    }
+
+    fun adminToggleUserSuspension(target: DirectoryProfile) {
+        if (target.userId == currentUserId) {
+            _statusBanner.value = "Cannot freeze your own owner account"
+            return
+        }
+        val cfg = platformConfig.value
+        val alreadyFrozen = target.userId in cfg.suspendedUids
+        val nextSuspended = if (alreadyFrozen) {
+            cfg.suspendedUids.filterNot { it == target.userId }
+        } else {
+            (cfg.suspendedUids + target.userId).distinct().take(200)
+        }
+        val updatedConfig = cfg.copy(suspendedUids = nextSuspended)
+        viewModelScope.launch {
+            repository.adminUpdatePlatformConfig(updatedConfig)
+                .onSuccess {
+                    _statusBanner.value = if (alreadyFrozen) {
+                        "Unfroze ${target.displayName}'s account"
+                    } else {
+                        "Frozen ${target.displayName} — messaging & calls blocked globally"
+                    }
+                    logAdminAudit(
+                        action = if (alreadyFrozen) "UNFREEZE_USER" else "FREEZE_USER",
+                        category = "moderation",
+                        severity = if (alreadyFrozen) "info" else "critical",
+                        targetLabel = target.displayName.ifBlank { target.userId.take(10) },
+                        summary = if (alreadyFrozen) {
+                            "Restored full messaging, stories, and calling privileges for @${target.handle}"
+                        } else {
+                            "Globally suspended messaging, stories, broadcasts, and calls for @${target.handle}"
+                        },
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Owner admin required" }
+        }
+    }
+
+    fun adminUnfreezeAllUsers() {
+        val cfg = platformConfig.value
+        val count = cfg.suspendedUids.size
+        if (count == 0) return
+        viewModelScope.launch {
+            repository.adminUpdatePlatformConfig(cfg.copy(suspendedUids = emptyList()))
+                .onSuccess {
+                    _statusBanner.value = "Unfroze all $count suspended account${if (count == 1) "" else "s"}"
+                    logAdminAudit(
+                        action = "UNFREEZE_ALL_USERS",
+                        category = "moderation",
+                        severity = "info",
+                        targetLabel = "$count accounts",
+                        summary = "Cleared global account suspension list across Elzi",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Owner admin required" }
+        }
+    }
+
+    fun adminToggleGroupLock(chat: ChatThread) {
+        val nextLocked = !chat.isAdminOnlyPosting
+        val title = chat.groupName?.ifBlank { chat.peerName } ?: "Group"
+        viewModelScope.launch {
+            repository.updateGroupGovernanceQuick(chatId = chat.id, adminOnlyPosting = nextLocked)
+                .onSuccess {
+                    _statusBanner.value = if (nextLocked) {
+                        "Locked \"$title\" to admin-only announcements"
+                    } else {
+                        "Unlocked \"$title\" for all members"
+                    }
+                    logAdminAudit(
+                        action = if (nextLocked) "LOCK_GROUP" else "UNLOCK_GROUP",
+                        category = "moderation",
+                        severity = if (nextLocked) "warning" else "info",
+                        targetLabel = title,
+                        summary = if (nextLocked) {
+                            "Enabled Admin-Only posting lock for group (${chat.participantUids.size} members)"
+                        } else {
+                            "Restored open member posting for group (${chat.participantUids.size} members)"
+                        },
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Owner admin required" }
+        }
+    }
+
+    fun adminSetGroupSlowMode(chat: ChatThread, seconds: Long) {
+        val title = chat.groupName?.ifBlank { chat.peerName } ?: "Group"
+        viewModelScope.launch {
+            repository.updateGroupGovernanceQuick(chatId = chat.id, groupSlowModeSeconds = seconds)
+                .onSuccess {
+                    _statusBanner.value = if (seconds > 0L) {
+                        "Set ${seconds}s slow-mode on \"$title\""
+                    } else {
+                        "Cleared slow-mode on \"$title\""
+                    }
+                    logAdminAudit(
+                        action = "GROUP_SLOW_MODE",
+                        category = "controls",
+                        severity = "info",
+                        targetLabel = title,
+                        summary = if (seconds > 0L) "Applied ${seconds}s per-group slow-mode cooldown" else "Disabled per-group slow-mode",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Owner admin required" }
+        }
+    }
+
+    fun adminRemoveGroupMember(chat: ChatThread, targetUid: String, targetName: String) {
+        val nextParticipants = chat.participantUids.filterNot { it == targetUid }
+        if (nextParticipants.isEmpty()) {
+            adminDissolveGroup(chat)
+            return
+        }
+        val nextAdmins = chat.effectiveAdminUids.filter { it in nextParticipants }
+        val title = chat.groupName?.ifBlank { chat.peerName } ?: "Group"
+        viewModelScope.launch {
+            repository.updateGroupMembersAndAdmins(
+                chatId = chat.id,
+                participantUids = nextParticipants,
+                adminUids = nextAdmins,
+            ).onSuccess {
+                _statusBanner.value = "Removed $targetName from \"$title\""
+                logAdminAudit(
+                    action = "GROUP_REMOVE_MEMBER",
+                    category = "moderation",
+                    severity = "warning",
+                    targetLabel = "$targetName @ $title",
+                    summary = "Removed member from encrypted group via Mani\$oft Command Center",
+                )
+            }.onFailure { _statusBanner.value = it.localizedMessage ?: "Owner admin required" }
+        }
+    }
+
+    fun adminDissolveGroup(chat: ChatThread) {
+        val title = chat.groupName?.ifBlank { chat.peerName } ?: "Group"
+        viewModelScope.launch {
+            repository.deleteGroupChat(chat.id)
+                .onSuccess {
+                    if (_selectedChatId.value == chat.id) {
+                        _selectedChatId.value = null
+                    }
+                    _statusBanner.value = "Dissolved group \"$title\""
+                    logAdminAudit(
+                        action = "DISSOLVE_GROUP",
+                        category = "moderation",
+                        severity = "critical",
+                        targetLabel = title,
+                        summary = "Permanently dissolved group (${chat.participantUids.size} members)",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Owner admin required" }
         }
     }
 
@@ -766,10 +1878,15 @@ class ElziViewModel(
         livePeerPublicKey: String,
         messageSenderPublicKey: String,
         keys: IdentityKeyBundle,
+        messageParticipantUids: List<String> = emptyList(),
     ): List<SecretKey> {
         val result = mutableListOf<SecretKey>()
         // Primary: deterministic chat-scoped AES-256-GCM key (identical on all phones/reinstalls)
         result.add(cryptoManager.deriveChatSessionKey(thread.id, thread.participantUids))
+        // Preserve decryption for historical group messages created before members joined/left
+        if (messageParticipantUids.isNotEmpty() && messageParticipantUids != thread.participantUids) {
+            result.add(cryptoManager.deriveChatSessionKey(thread.id, messageParticipantUids))
+        }
 
         // Legacy fallback for previously wrapped group chats
         if (thread.chatType == "group") {
@@ -815,10 +1932,13 @@ class ElziViewModel(
             thread.creatorUid == currentUserId -> thread.peerUid
             else -> thread.creatorUid
         }
+        val isOfficialAdmin = thread.creatorName == OFFICIAL_ADMIN_SENDER
         val livePeerProfile = directoryByUid[peerUid]
         val title = when {
             isVault -> "${livePeerProfile?.displayName ?: "You"} (You)"
             isGroup -> thread.groupName?.ifBlank { thread.peerName } ?: "Group"
+            isOfficialAdmin && thread.creatorUid != currentUserId -> OFFICIAL_ADMIN_SENDER
+            isOfficialAdmin && thread.creatorUid == currentUserId -> "${livePeerProfile?.displayName ?: thread.peerName} (Official)"
             livePeerProfile != null -> livePeerProfile.displayName
             thread.creatorUid == currentUserId -> thread.peerName
             else -> thread.creatorName
@@ -878,6 +1998,7 @@ class ElziViewModel(
             typingLabel = typingLabel,
             disappearingSeconds = thread.disappearingSeconds,
             avatarColorIndex = avatarColor.coerceIn(0, 7),
+            isOfficialAdmin = isOfficialAdmin,
         )
     }
 

@@ -1,5 +1,12 @@
 package com.example.ui
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,20 +31,35 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DataSaverOn
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditOff
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.DensitySmall
+import androidx.compose.material.icons.filled.KeyboardReturn
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +67,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,13 +89,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AppAppearanceMode
 import com.example.data.AppAppearanceStore
+import com.example.data.AppColorTheme
+import com.example.data.AppPersonalizationStore
+import com.example.data.BubbleShapeStyle
 import com.example.data.ChatFontScaleStore
 import com.example.data.ChatFontSize
 import com.example.data.ChatLockStore
 import com.example.data.DirectoryProfile
+import com.example.data.ElziNotificationManager
+import com.example.data.GhostPrivacyStore
+import com.example.data.NotificationPrefStore
 import com.example.data.UserAccount
 import com.example.ui.theme.AvatarPalette
 
@@ -86,18 +116,32 @@ fun SettingsScreen(
     onInviteFriends: () -> Unit,
     onSaveProfile: (displayName: String, handle: String, statusBio: String, avatarColor: Int, discoverable: Boolean) -> Unit,
     onUpdateAccountSettings: (dataSaverEnabled: Boolean, readReceiptsEnabled: Boolean) -> Unit,
+    onGhostPresenceChanged: (appearOffline: Boolean) -> Unit = {},
+    onSendTestNotification: () -> Unit = {},
     onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val openSecretPanel = LocalSecretPanelTrigger.current
     val appearanceMode by AppAppearanceStore.mode.collectAsStateWithLifecycle()
+    val personalization by AppPersonalizationStore.prefs.collectAsStateWithLifecycle()
     val chatFontSize by ChatFontScaleStore.fontSize.collectAsStateWithLifecycle()
     val hasChatLockPin by ChatLockStore.hasPin.collectAsStateWithLifecycle()
     val lockedChatIds by ChatLockStore.lockedChatIds.collectAsStateWithLifecycle()
+    val ghostPrivacy by GhostPrivacyStore.settings.collectAsStateWithLifecycle()
+    val notifPrefs by NotificationPrefStore.prefs.collectAsStateWithLifecycle()
+    val notificationManager = remember(context) { ElziNotificationManager(context) }
+    var notificationsAllowed by remember { mutableStateOf(notificationManager.canPostNotifications()) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationsAllowed = granted || notificationManager.canPostNotifications()
+    }
 
     var showEditProfileSheet by remember { mutableStateOf(false) }
+    var showContactCardDialog by remember { mutableStateOf(false) }
     var showAppearanceDialog by remember { mutableStateOf(false) }
+    var showBubbleStyleDialog by remember { mutableStateOf(false) }
     var showFontSizeDialog by remember { mutableStateOf(false) }
     var showChatLockDialog by remember { mutableStateOf(false) }
     var tapCount by remember { mutableIntStateOf(0) }
@@ -173,6 +217,16 @@ fun SettingsScreen(
                         )
                     }
                 }
+                IconButton(
+                    onClick = { showContactCardDialog = true },
+                    modifier = Modifier.testTag("settings_qr_card_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.QrCode2,
+                        contentDescription = "My Elzi Card",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 Icon(
                     imageVector = Icons.Filled.Edit,
                     contentDescription = "Edit profile",
@@ -215,6 +269,97 @@ fun SettingsScreen(
                 modifier = Modifier.testTag("settings_appearance_row"),
             )
 
+            // App Accent Color Palette (6 handcrafted palettes — not everyone likes pink!)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .testTag("settings_color_theme_section"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Palette,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "App color theme",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = "${personalization.colorTheme.label} • Applies across the entire app",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AppColorTheme.entries.forEach { palette ->
+                        val isSelected = personalization.colorTheme == palette
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { AppPersonalizationStore.setColorTheme(context, palette) }
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .testTag("color_theme_option_${palette.id}"),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(palette.swatchHex))
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                        } else {
+                                            Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Selected theme ${palette.label}",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = palette.label.substringBefore(" "),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Message Bubble Shape
+            SettingsActionRow(
+                icon = Icons.Filled.ChatBubbleOutline,
+                title = "Message bubble style",
+                subtitle = personalization.bubbleStyle.label,
+                onClick = { showBubbleStyleDialog = true },
+                modifier = Modifier.testTag("settings_bubble_style_row"),
+            )
+
             // Chat Text Size
             SettingsActionRow(
                 icon = Icons.Filled.FormatSize,
@@ -222,6 +367,26 @@ fun SettingsScreen(
                 subtitle = chatFontSize.label,
                 onClick = { showFontSizeDialog = true },
                 modifier = Modifier.testTag("settings_font_size_row"),
+            )
+
+            // Enter Key Sends Message
+            SettingsSwitchRow(
+                icon = Icons.Filled.KeyboardReturn,
+                title = "Enter key sends",
+                subtitle = "Pressing Enter on your keyboard sends the message immediately",
+                checked = personalization.enterKeySends,
+                onCheckedChange = { AppPersonalizationStore.setEnterKeySends(context, it) },
+                switchTestTag = "enter_key_sends_switch",
+            )
+
+            // Compact Chat List Density
+            SettingsSwitchRow(
+                icon = Icons.Filled.DensitySmall,
+                title = "Compact chat list",
+                subtitle = "Show more conversations on screen with tighter spacing",
+                checked = personalization.compactChatList,
+                onCheckedChange = { AppPersonalizationStore.setCompactChatList(context, it) },
+                switchTestTag = "compact_chat_list_switch",
             )
 
             // Chat Lock PIN
@@ -247,6 +412,192 @@ fun SettingsScreen(
                 checked = readReceiptsEnabled,
                 onCheckedChange = { onUpdateAccountSettings(dataSaverEnabled, it) },
                 switchTestTag = "read_receipts_switch",
+            )
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+
+            // WhatsApp-style Notifications Section
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.NotificationsActive,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Notifications",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = if (notificationsAllowed) "• ENABLED" else "• PERMISSION NEEDED",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (notificationsAllowed) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            }
+
+            if (!notificationsAllowed) {
+                SettingsActionRow(
+                    icon = Icons.Filled.Notifications,
+                    title = "Enable push alerts",
+                    subtitle = "Allow heads-up banners for messages and incoming calls",
+                    iconTint = MaterialTheme.colorScheme.error,
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            runCatching {
+                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                context.startActivity(intent)
+                            }.onFailure {
+                                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                context.startActivity(fallback)
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_enable_notifications_row"),
+                )
+            }
+
+            SettingsSwitchRow(
+                icon = Icons.Filled.Notifications,
+                title = "Message notifications",
+                subtitle = "Show heads-up alerts for incoming chats & groups",
+                checked = notifPrefs.messagesEnabled,
+                onCheckedChange = { NotificationPrefStore.setMessagesEnabled(context, it) },
+                switchTestTag = "notif_messages_switch",
+            )
+
+            SettingsSwitchRow(
+                icon = Icons.Filled.Call,
+                title = "Incoming call alerts",
+                subtitle = "Ring with high-priority banners for voice & video calls",
+                checked = notifPrefs.callsEnabled,
+                onCheckedChange = { NotificationPrefStore.setCallsEnabled(context, it) },
+                switchTestTag = "notif_calls_switch",
+            )
+
+            SettingsSwitchRow(
+                icon = Icons.Filled.Visibility,
+                title = "Message previews",
+                subtitle = if (userAccount?.stealthMode == true) {
+                    "Hidden automatically while Stealth Mode is active"
+                } else {
+                    "Show sender & message text in notification banners"
+                },
+                checked = notifPrefs.showPreviews && userAccount?.stealthMode != true,
+                onCheckedChange = { NotificationPrefStore.setShowPreviews(context, it) },
+                switchTestTag = "notif_previews_switch",
+            )
+
+            SettingsSwitchRow(
+                icon = Icons.Filled.Vibration,
+                title = "Vibrate on alert",
+                subtitle = "Gentle haptic pulse when new messages arrive",
+                checked = notifPrefs.vibrateEnabled,
+                onCheckedChange = { NotificationPrefStore.setVibrateEnabled(context, it) },
+                switchTestTag = "notif_vibrate_switch",
+            )
+
+            SettingsActionRow(
+                icon = Icons.Filled.NotificationsActive,
+                title = "Send test notification",
+                subtitle = "Preview a live Elzi heads-up notification right now",
+                iconTint = MaterialTheme.colorScheme.primary,
+                onClick = {
+                    notificationsAllowed = notificationManager.canPostNotifications()
+                    if (!notificationsAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        onSendTestNotification()
+                    }
+                },
+                modifier = Modifier.testTag("settings_test_notification_row"),
+            )
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+
+            // Ghost Privacy Mode Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Shield,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Ghost Privacy Mode",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (ghostPrivacy.isAnyActive) {
+                    Text(
+                        text = "• ACTIVE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+            }
+
+            SettingsSwitchRow(
+                icon = Icons.Filled.EditOff,
+                title = "Hide typing indicator",
+                subtitle = "Compose messages silently without showing \"typing…\"",
+                checked = ghostPrivacy.hideTypingIndicator,
+                onCheckedChange = { GhostPrivacyStore.setHideTyping(context, it) },
+                switchTestTag = "ghost_hide_typing_switch",
+            )
+
+            SettingsSwitchRow(
+                icon = Icons.Filled.VisibilityOff,
+                title = "Ghost read mode",
+                subtitle = "Read incoming messages without sending blue checkmarks",
+                checked = ghostPrivacy.ghostReadMode,
+                onCheckedChange = { GhostPrivacyStore.setGhostRead(context, it) },
+                switchTestTag = "ghost_read_mode_switch",
+            )
+
+            SettingsSwitchRow(
+                icon = Icons.Filled.CloudOff,
+                title = "Appear offline",
+                subtitle = "Hide your live Online presence dot from contacts",
+                checked = ghostPrivacy.appearOffline,
+                onCheckedChange = { enabled ->
+                    GhostPrivacyStore.setAppearOffline(context, enabled)
+                    onGhostPresenceChanged(enabled)
+                },
+                switchTestTag = "ghost_appear_offline_switch",
+            )
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.padding(vertical = 4.dp),
             )
 
             // Storage & Data
@@ -328,6 +679,12 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.6.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Elzi v${BuildConfig.VERSION_NAME} • Build ${BuildConfig.VERSION_CODE}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                 )
             }
         }
@@ -492,6 +849,50 @@ fun SettingsScreen(
         )
     }
 
+    if (showBubbleStyleDialog) {
+        AlertDialog(
+            onDismissRequest = { showBubbleStyleDialog = false },
+            icon = { Icon(Icons.Filled.ChatBubbleOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Message Bubble Style") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    BubbleShapeStyle.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    AppPersonalizationStore.setBubbleStyle(context, option)
+                                    showBubbleStyleDialog = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp)
+                                .testTag("bubble_style_option_${option.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = personalization.bubbleStyle == option,
+                                onClick = {
+                                    AppPersonalizationStore.setBubbleStyle(context, option)
+                                    showBubbleStyleDialog = false
+                                },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBubbleStyleDialog = false }) {
+                    Text("Close")
+                }
+            },
+        )
+    }
+
     if (showFontSizeDialog) {
         AlertDialog(
             onDismissRequest = { showFontSizeDialog = false },
@@ -533,6 +934,14 @@ fun SettingsScreen(
                     Text("Close")
                 }
             },
+        )
+    }
+
+    if (showContactCardDialog) {
+        ElziContactCardDialog(
+            profile = ownProfile,
+            onShareInvite = onInviteFriends,
+            onDismiss = { showContactCardDialog = false },
         )
     }
 

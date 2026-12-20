@@ -2,8 +2,11 @@ package com.example.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,26 +19,38 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,6 +61,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -54,13 +73,37 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.AdminAuditEvent
+import com.example.data.ChatThread
 import com.example.data.DEFAULT_SECRET_PIN
+import com.example.data.DirectoryProfile
+import com.example.data.OFFICIAL_ADMIN_SENDER
+import com.example.data.PlatformConfig
 import com.example.data.RawCipherRecord
+import com.example.data.StatusUpdate
 import com.example.data.UserAccount
+import com.example.data.UserReport
 import com.example.data.VaultStats
-import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.LocalElziColors
+
+/**
+ * Executive Sapphire-Blue color palette dedicated exclusively to the Mani$oft Owner Command Center.
+ */
+object ManisoftBluePalette {
+    val DeepNavy = Color(0xFF061124)
+    val CardNavy = Color(0xFF0D1E3B)
+    val ElevatedNavy = Color(0xFF13294E)
+    val BorderBlue = Color(0xFF1E3F73)
+    val RoyalBlue = Color(0xFF2563EB)
+    val ElectricBlue = Color(0xFF3B82F6)
+    val SkyCyan = Color(0xFF38BDF8)
+    val BadgeBg = Color(0xFF173566)
+    val TextPrimary = Color(0xFFF0F7FF)
+    val TextSecondary = Color(0xFF93B4DC)
+    val OnlineGreen = Color(0xFF22C55E)
+    val AlertCrimson = Color(0xFFF43F5E)
+    val WarningAmber = Color(0xFFF59E0B)
+}
 
 @Composable
 fun SecretPinGateDialog(
@@ -68,27 +111,55 @@ fun SecretPinGateDialog(
     onUnlocked: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val elziColors = LocalElziColors.current
     var enteredPin by remember { mutableStateOf("") }
     var wrongPin by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = ManisoftBluePalette.CardNavy,
+        titleContentColor = ManisoftBluePalette.TextPrimary,
+        textContentColor = ManisoftBluePalette.TextSecondary,
         icon = {
-            Icon(
-                imageVector = Icons.Filled.AdminPanelSettings,
-                contentDescription = null,
-                tint = elziColors.goldBadge,
-                modifier = Modifier.size(28.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(ManisoftBluePalette.RoyalBlue, ManisoftBluePalette.SkyCyan)
+                        )
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AdminPanelSettings,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
         },
-        title = { Text("Mani\$oft Secret Panel") },
+        title = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "Mani\$oft Command Center",
+                    fontWeight = FontWeight.Bold,
+                    color = ManisoftBluePalette.TextPrimary,
+                )
+                Text(
+                    text = OFFICIAL_ADMIN_SENDER,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ManisoftBluePalette.SkyCyan,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Enter your Secret Passcode to unlock the hidden Mani\$oft control console.",
+                    text = "Enter your owner passcode to unlock user governance, live reports, and official messaging.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = ManisoftBluePalette.TextSecondary,
                 )
                 OutlinedTextField(
                     value = enteredPin,
@@ -101,11 +172,15 @@ fun SecretPinGateDialog(
                     label = { Text("Secret Passcode") },
                     isError = wrongPin,
                     supportingText = {
-                        if (wrongPin) Text("Incorrect passcode. Try again.", color = ErrorRed)
+                        if (wrongPin) {
+                            Text("Incorrect passcode. Access denied.", color = ManisoftBluePalette.AlertCrimson)
+                        }
                     },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    colors = manisoftBlueTextFieldColors(),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("secret_pin_gate_input"),
@@ -121,32 +196,66 @@ fun SecretPinGateDialog(
                         wrongPin = true
                     }
                 },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ManisoftBluePalette.RoyalBlue,
+                    contentColor = Color.White,
+                ),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("secret_pin_unlock_button"),
             ) {
-                Text("Unlock")
+                Text("Unlock Console", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = ManisoftBluePalette.TextSecondary)
+            }
         },
     )
 }
 
 @Composable
 fun ManisoftSecretPanelDialog(
+    isOwnerAdmin: Boolean,
+    currentUserId: String,
     userAccount: UserAccount?,
     keyFingerprint: String,
     vaultStats: VaultStats,
+    allUsers: List<DirectoryProfile>,
+    adminGroups: List<ChatThread> = emptyList(),
+    userReports: List<UserReport>,
+    activeStatuses: List<StatusUpdate>,
+    platformConfig: PlatformConfig,
+    auditLogs: List<AdminAuditEvent>,
     rawCipherRecords: List<RawCipherRecord>,
+    onDeleteUser: (DirectoryProfile) -> Unit,
+    onToggleUserVisibility: (DirectoryProfile) -> Unit,
+    onToggleUserSuspension: (DirectoryProfile) -> Unit,
+    onUnfreezeAllUsers: () -> Unit = {},
+    onToggleGroupLock: (ChatThread, Boolean) -> Unit = { _, _ -> },
+    onSetGroupSlowMode: (ChatThread, Long) -> Unit = { _, _ -> },
+    onRemoveGroupMember: (ChatThread, String, String) -> Unit = { _, _, _ -> },
+    onDissolveGroup: (ChatThread) -> Unit = {},
+    onSendOfficialMessage: (DirectoryProfile, String) -> Unit,
+    onBroadcastOfficialMessage: (List<DirectoryProfile>, String) -> Unit,
+    onPostOfficialStatus: (String, Int) -> Unit,
+    onDeleteStatus: (String) -> Unit,
+    onUpdateReportStatus: (String, String, String?) -> Unit,
+    onDeleteReport: (String) -> Unit,
+    onUpdatePlatformConfig: (PlatformConfig) -> Unit,
+    onDeleteAuditLog: (String) -> Unit,
     onSaveSecretSettings: (newPin: String, stealthMode: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val elziColors = LocalElziColors.current
-    var selectedSection by remember { mutableIntStateOf(0) } // 0 = Overview, 1 = Ciphertext, 2 = Security
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Overview, 1=Users, 2=Reports, 3=Comms, 4=Controls, 5=Audit, 6=Security, 7=Groups
     var newPin by remember(userAccount?.secretPin) {
         mutableStateOf(userAccount?.secretPin?.ifBlank { DEFAULT_SECRET_PIN } ?: DEFAULT_SECRET_PIN)
     }
     var stealthMode by remember(userAccount?.stealthMode) { mutableStateOf(userAccount?.stealthMode ?: false) }
+
+    val openReportsCount = remember(userReports) { userReports.count { it.status == "open" } }
+    val onlineUsersCount = remember(allUsers) { allUsers.count { it.online } }
+    var directMessageTarget by remember { mutableStateOf<DirectoryProfile?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -155,258 +264,984 @@ fun ManisoftSecretPanelDialog(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF050E1E),
+                            ManisoftBluePalette.DeepNavy,
+                            Color(0xFF081834),
+                        )
+                    )
+                )
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Header
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(0.5.dp, elziColors.goldBadge.copy(alpha = 0.4f)),
+            // Executive Sapphire Hero Header
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color(0xFF0C234B),
+                                Color(0xFF153875),
+                                Color(0xFF0D2857),
+                            )
+                        )
+                    )
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.AdminPanelSettings,
-                        contentDescription = null,
-                        tint = elziColors.goldBadge,
-                        modifier = Modifier.size(26.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Mani\$oft Secret Panel",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = elziColors.goldBadge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Multi-Phone E2EE Sync Console",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close Secret Panel")
-                    }
-                }
-            }
-
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                listOf("Overview", "Ciphertext", "Security").forEachIndexed { idx, label ->
-                    SegmentedButton(
-                        selected = selectedSection == idx,
-                        onClick = { selectedSection = idx },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = 3),
-                    ) {
-                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                when (selectedSection) {
-                    0 -> {
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Text("Live Cloud Sync Telemetry", style = MaterialTheme.typography.titleMedium)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        StatPill("Chats", vaultStats.totalChats.toString())
-                                        StatPill("People", vaultStats.totalContacts.toString())
-                                        StatPill("Stories", vaultStats.totalStatuses.toString())
-                                        StatPill("Calls", vaultStats.totalCalls.toString())
-                                    }
-                                    Text(
-                                        text = "Device Key Fingerprint:\n$keyFingerprint",
-                                        fontFamily = JetBrainsMonoFamily,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    1 -> {
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = elziColors.goldContainer,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.Filled.Lock, contentDescription = null, tint = elziColors.goldBadge)
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        text = "Live AES-256-GCM ciphertexts synced over Cloud Firestore for the currently opened chat. Zero plaintext leaves your device.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                            }
-                        }
-                        if (rawCipherRecords.isEmpty()) {
-                            item {
-                                Text(
-                                    text = "Open any chat and send a message to inspect its live AES-256-GCM ciphertext here.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(12.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(ManisoftBluePalette.RoyalBlue, ManisoftBluePalette.SkyCyan)
                                 )
-                            }
-                        } else {
-                            items(rawCipherRecords, key = { it.messageId }) { rec ->
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Text(
-                                                text = "${rec.senderName} • ${rec.messageType.uppercase()}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary,
-                                            )
-                                            Text(
-                                                text = formatMessageTime(rec.createdAtMs),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        Text(
-                                            text = "CT: ${rec.ciphertextPreview}",
-                                            fontFamily = JetBrainsMonoFamily,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        Text(
-                                            text = "IV: ${rec.ivPreview}" + if (rec.hasEncryptedMedia) "  •  [+AES MEDIA]" else "",
-                                            fontFamily = JetBrainsMonoFamily,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = elziColors.goldBadge,
-                                        )
-                                    }
-                                }
-                            }
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AdminPanelSettings,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = OFFICIAL_ADMIN_SENDER,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = ManisoftBluePalette.TextPrimary,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.Verified,
+                                contentDescription = "Verified Owner",
+                                tint = ManisoftBluePalette.SkyCyan,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isOwnerAdmin) ManisoftBluePalette.OnlineGreen
+                                        else ManisoftBluePalette.WarningAmber
+                                    )
+                            )
+                            Text(
+                                text = if (isOwnerAdmin) {
+                                    "Executive Command • Full Privileges"
+                                } else {
+                                    "Local Console • Sign in with Owner Email for Global Ops"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ManisoftBluePalette.SkyCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
-
-                    2 -> {
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Filled.Security, contentDescription = null, tint = elziColors.goldBadge)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Secret Panel Passcode & Stealth", style = MaterialTheme.typography.titleMedium)
-                                    }
-
-                                    OutlinedTextField(
-                                        value = newPin,
-                                        onValueChange = { next ->
-                                            if (next.length <= 32) newPin = next
-                                        },
-                                        label = { Text("Secret Panel Passcode") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(12.dp),
-                                    )
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(Icons.Filled.VisibilityOff, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.width(10.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Stealth Preview Mode", style = MaterialTheme.typography.titleSmall)
-                                            Text(
-                                                text = "Hide message previews on the Chats list screen for extra privacy",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        Switch(checked = stealthMode, onCheckedChange = { stealthMode = it })
-                                    }
-
-                                    Button(
-                                        onClick = { onSaveSecretSettings(newPin, stealthMode) },
-                                        enabled = newPin.length >= 4,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(14.dp),
-                                    ) {
-                                        Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Save Security Settings")
-                                    }
-                                }
-                            }
-                        }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("manisoft_panel_close"),
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Close Command Center",
+                            tint = ManisoftBluePalette.TextPrimary,
+                        )
                     }
                 }
-                item { Spacer(Modifier.height(24.dp)) }
+            }
+
+            // Sleek Scrollable Sapphire Command Tabs
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ManisoftTabChip(
+                    label = "Overview",
+                    icon = Icons.Filled.Dashboard,
+                    selected = selectedTab == 0,
+                    badgeCount = 0,
+                    onClick = { selectedTab = 0 },
+                    tag = "admin_tab_overview",
+                )
+                ManisoftTabChip(
+                    label = "Users (${allUsers.size})",
+                    icon = Icons.Filled.People,
+                    selected = selectedTab == 1,
+                    badgeCount = platformConfig.suspendedUids.size,
+                    onClick = { selectedTab = 1 },
+                    tag = "admin_tab_users",
+                )
+                ManisoftTabChip(
+                    label = "Groups (${adminGroups.size})",
+                    icon = Icons.Filled.Groups,
+                    selected = selectedTab == 7,
+                    badgeCount = adminGroups.count { it.isAdminOnlyPosting },
+                    onClick = { selectedTab = 7 },
+                    tag = "admin_tab_groups",
+                )
+                ManisoftTabChip(
+                    label = "Reports",
+                    icon = Icons.Filled.Flag,
+                    selected = selectedTab == 2,
+                    badgeCount = openReportsCount,
+                    onClick = { selectedTab = 2 },
+                    tag = "admin_tab_reports",
+                )
+                ManisoftTabChip(
+                    label = "Official Comms",
+                    icon = Icons.Filled.Campaign,
+                    selected = selectedTab == 3,
+                    badgeCount = 0,
+                    onClick = { selectedTab = 3 },
+                    tag = "admin_tab_comms",
+                )
+                ManisoftTabChip(
+                    label = "Controls",
+                    icon = Icons.Filled.Tune,
+                    selected = selectedTab == 4,
+                    badgeCount = listOf(
+                        platformConfig.appKillSwitch,
+                        platformConfig.maintenanceMode,
+                        platformConfig.minRequiredVersionCode > 1L,
+                    ).count { it },
+                    onClick = { selectedTab = 4 },
+                    tag = "admin_tab_controls",
+                )
+                ManisoftTabChip(
+                    label = "Audit (${auditLogs.size})",
+                    icon = Icons.Filled.History,
+                    selected = selectedTab == 5,
+                    badgeCount = 0,
+                    onClick = { selectedTab = 5 },
+                    tag = "admin_tab_audit",
+                )
+                ManisoftTabChip(
+                    label = "Security",
+                    icon = Icons.Filled.Security,
+                    selected = selectedTab == 6,
+                    badgeCount = 0,
+                    onClick = { selectedTab = 6 },
+                    tag = "admin_tab_security",
+                )
+            }
+
+            when (selectedTab) {
+                0 -> ManisoftOverviewTab(
+                    isOwnerAdmin = isOwnerAdmin,
+                    totalUsers = allUsers.size,
+                    onlineUsers = onlineUsersCount,
+                    hiddenUsers = allUsers.count { !it.discoverable },
+                    totalGroups = adminGroups.size,
+                    lockedGroups = adminGroups.count { it.isAdminOnlyPosting },
+                    openReports = openReportsCount,
+                    totalReports = userReports.size,
+                    resolvedReports = userReports.count { it.status == "resolved" },
+                    vaultStats = vaultStats,
+                    platformConfig = platformConfig,
+                    recentAuditLogs = auditLogs.take(3),
+                    keyFingerprint = keyFingerprint,
+                    activeStatuses = activeStatuses,
+                    onJumpToTab = { selectedTab = it },
+                    onDeleteStatus = onDeleteStatus,
+                    modifier = Modifier.weight(1f),
+                )
+
+                1 -> ManisoftUsersTab(
+                    users = allUsers,
+                    currentUserId = currentUserId,
+                    isOwnerAdmin = isOwnerAdmin,
+                    suspendedUids = platformConfig.suspendedUids,
+                    reports = userReports,
+                    onMessageOfficial = { user -> directMessageTarget = user },
+                    onBroadcastFiltered = onBroadcastOfficialMessage,
+                    onToggleVisibility = onToggleUserVisibility,
+                    onToggleSuspension = onToggleUserSuspension,
+                    onUnfreezeAllUsers = onUnfreezeAllUsers,
+                    onDeleteUser = onDeleteUser,
+                    modifier = Modifier.weight(1f),
+                )
+
+                2 -> ManisoftReportsTab(
+                    reports = userReports,
+                    users = allUsers,
+                    isOwnerAdmin = isOwnerAdmin,
+                    suspendedUids = platformConfig.suspendedUids,
+                    onMessageUserOfficial = { target -> directMessageTarget = target },
+                    onToggleUserSuspension = onToggleUserSuspension,
+                    onUpdateStatus = onUpdateReportStatus,
+                    onDeleteReport = onDeleteReport,
+                    onDeleteReportedUser = onDeleteUser,
+                    modifier = Modifier.weight(1f),
+                )
+
+                3 -> ManisoftOfficialCommsTab(
+                    users = allUsers,
+                    currentUserId = currentUserId,
+                    onSendOfficialMessage = onSendOfficialMessage,
+                    onBroadcastOfficialMessage = onBroadcastOfficialMessage,
+                    onPostOfficialStatus = onPostOfficialStatus,
+                    modifier = Modifier.weight(1f),
+                )
+
+                4 -> ManisoftPlatformControlsTab(
+                    config = platformConfig,
+                    isOwnerAdmin = isOwnerAdmin,
+                    onSaveConfig = onUpdatePlatformConfig,
+                    modifier = Modifier.weight(1f),
+                )
+
+                5 -> ManisoftAuditLogTab(
+                    auditLogs = auditLogs,
+                    isOwnerAdmin = isOwnerAdmin,
+                    onDeleteAuditLog = onDeleteAuditLog,
+                    modifier = Modifier.weight(1f),
+                )
+
+                6 -> ManisoftSecurityTab(
+                    newPin = newPin,
+                    onPinChange = { if (it.length <= 32) newPin = it },
+                    stealthMode = stealthMode,
+                    onStealthChange = { stealthMode = it },
+                    rawCipherRecords = rawCipherRecords,
+                    onSave = { onSaveSecretSettings(newPin, stealthMode) },
+                    modifier = Modifier.weight(1f),
+                )
+
+                7 -> ManisoftGroupsTab(
+                    groups = adminGroups,
+                    allUsers = allUsers,
+                    isOwnerAdmin = isOwnerAdmin,
+                    onToggleGroupLock = onToggleGroupLock,
+                    onSetGroupSlowMode = onSetGroupSlowMode,
+                    onRemoveMember = onRemoveGroupMember,
+                    onDissolveGroup = onDissolveGroup,
+                    onMessageUserOfficial = { target -> directMessageTarget = target },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+
+    directMessageTarget?.let { target ->
+        OfficialQuickMessageDialog(
+            target = target,
+            onSend = { text ->
+                onSendOfficialMessage(target, text)
+                directMessageTarget = null
+            },
+            onDismiss = { directMessageTarget = null },
+        )
+    }
+}
+
+@Composable
+private fun ManisoftTabChip(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    badgeCount: Int,
+    onClick: () -> Unit,
+    tag: String,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) ManisoftBluePalette.RoyalBlue else ManisoftBluePalette.CardNavy,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) ManisoftBluePalette.SkyCyan else ManisoftBluePalette.BorderBlue,
+        ),
+        modifier = Modifier.testTag(tag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) Color.White else ManisoftBluePalette.SkyCyan,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (selected) Color.White else ManisoftBluePalette.TextPrimary,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            )
+            if (badgeCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = ManisoftBluePalette.AlertCrimson,
+                ) {
+                    Text(
+                        text = badgeCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun StatPill(label: String, value: String) {
+private fun ManisoftOverviewTab(
+    isOwnerAdmin: Boolean,
+    totalUsers: Int,
+    onlineUsers: Int,
+    hiddenUsers: Int,
+    totalGroups: Int,
+    lockedGroups: Int,
+    openReports: Int,
+    totalReports: Int,
+    resolvedReports: Int,
+    vaultStats: VaultStats,
+    platformConfig: PlatformConfig,
+    recentAuditLogs: List<AdminAuditEvent>,
+    keyFingerprint: String,
+    activeStatuses: List<StatusUpdate>,
+    onJumpToTab: (Int) -> Unit,
+    onDeleteStatus: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Surface(
+                onClick = { onJumpToTab(4) },
+                shape = RoundedCornerShape(16.dp),
+                color = if (platformConfig.appKillSwitch || platformConfig.maintenanceMode) ManisoftBluePalette.AlertCrimson.copy(alpha = 0.22f)
+                else ManisoftBluePalette.BadgeBg,
+                border = BorderStroke(
+                    1.dp,
+                    if (platformConfig.appKillSwitch || platformConfig.maintenanceMode) ManisoftBluePalette.AlertCrimson
+                    else ManisoftBluePalette.SkyCyan.copy(alpha = 0.5f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = null,
+                        tint = if (platformConfig.appKillSwitch || platformConfig.maintenanceMode) ManisoftBluePalette.AlertCrimson else ManisoftBluePalette.SkyCyan,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                platformConfig.appKillSwitch -> "REMOTE KILL-SWITCH ENGAGED (APP STOPPED)"
+                                platformConfig.maintenanceMode -> "MAINTENANCE LOCKDOWN ACTIVE"
+                                platformConfig.minRequiredVersionCode > 1L -> "Version Gate Active • Block < Build #${platformConfig.minRequiredVersionCode}"
+                                platformConfig.latestVersionCode > 1L -> "Outdated Warning Active • Warn < Build #${platformConfig.latestVersionCode}"
+                                platformConfig.slowModeSeconds > 0L -> "Slow-Mode Active (${platformConfig.slowModeSeconds}s cooldown)"
+                                else -> "System Healthy • All Core Services Live"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ManisoftBluePalette.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (platformConfig.bannerText.isNotBlank()) "Live Banner: ${platformConfig.bannerText}"
+                            else "Tap to configure feature switches & global banner",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = ManisoftBluePalette.CardNavy,
+                border = BorderStroke(1.dp, ManisoftBluePalette.BorderBlue),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Live Platform Telemetry",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ManisoftBluePalette.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BlueMetricTile("Total Users", totalUsers.toString(), ManisoftBluePalette.SkyCyan, Modifier.weight(1f))
+                        BlueMetricTile("Online", onlineUsers.toString(), ManisoftBluePalette.OnlineGreen, Modifier.weight(1f))
+                        BlueMetricTile(
+                            "Open Reports",
+                            openReports.toString(),
+                            if (openReports > 0) ManisoftBluePalette.AlertCrimson else ManisoftBluePalette.SkyCyan,
+                            Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BlueMetricTile("Groups", totalGroups.toString(), ManisoftBluePalette.ElectricBlue, Modifier.weight(1f))
+                        BlueMetricTile("Stories", activeStatuses.size.toString(), ManisoftBluePalette.SkyCyan, Modifier.weight(1f))
+                        BlueMetricTile(
+                            "Frozen",
+                            platformConfig.suspendedUids.size.toString(),
+                            if (platformConfig.suspendedUids.isNotEmpty()) ManisoftBluePalette.AlertCrimson else ManisoftBluePalette.ElectricBlue,
+                            Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            val frozenCount = platformConfig.suspendedUids.size
+            val activeStanding = (totalUsers - frozenCount - hiddenUsers).coerceAtLeast(0)
+            val resolutionRate = if (totalReports > 0) ((resolvedReports * 100) / totalReports) else 100
+            val activeRatio = if (totalUsers > 0) (activeStanding.toFloat() / totalUsers.toFloat()).coerceIn(0f, 1f) else 1f
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = ManisoftBluePalette.CardNavy,
+                border = BorderStroke(1.dp, ManisoftBluePalette.BorderBlue),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_governance_health_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Governance & Safety Health",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ManisoftBluePalette.SkyCyan,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Report Resolution: $resolutionRate%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (resolutionRate >= 80) ManisoftBluePalette.OnlineGreen else ManisoftBluePalette.WarningAmber,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { activeRatio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = ManisoftBluePalette.OnlineGreen,
+                        trackColor = ManisoftBluePalette.AlertCrimson.copy(alpha = 0.45f),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Active: $activeStanding • Hidden: $hiddenUsers • Frozen: $frozenCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                        Text(
+                            text = "Calls: ${vaultStats.totalCalls}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.SkyCyan,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ServiceStatusPill("Burn", platformConfig.allowBurnMessages)
+                        ServiceStatusPill("Stories", platformConfig.allowStories)
+                        ServiceStatusPill("Calls", platformConfig.allowCalls)
+                        ServiceStatusPill("Broadcasts", platformConfig.allowBroadcasts)
+                        ServiceStatusPill(
+                            label = if (platformConfig.slowModeSeconds > 0L) "Slow ${platformConfig.slowModeSeconds}s" else "Slow Off",
+                            enabled = platformConfig.slowModeSeconds == 0L,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = { onJumpToTab(1) },
+                    colors = ButtonDefaults.buttonColors(containerColor = ManisoftBluePalette.RoyalBlue),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Users", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Button(
+                    onClick = { onJumpToTab(7) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = if (lockedGroups > 0) "Groups ($lockedGroups🔒)" else "Groups",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Button(
+                    onClick = { onJumpToTab(3) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Comms", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = ManisoftBluePalette.CardNavy,
+                border = BorderStroke(1.dp, ManisoftBluePalette.BorderBlue),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Owner Device E2EE Fingerprint",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ManisoftBluePalette.SkyCyan,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = keyFingerprint,
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ManisoftBluePalette.TextPrimary,
+                    )
+                }
+            }
+        }
+
+        if (recentAuditLogs.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = ManisoftBluePalette.CardNavy,
+                    border = BorderStroke(1.dp, ManisoftBluePalette.BorderBlue),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Recent Governance Activity",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ManisoftBluePalette.SkyCyan,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            TextButton(onClick = { onJumpToTab(5) }) {
+                                Text("View All", color = ManisoftBluePalette.SkyCyan)
+                            }
+                        }
+                        recentAuditLogs.forEach { evt ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when (evt.severity) {
+                                                "critical" -> ManisoftBluePalette.AlertCrimson
+                                                "warning" -> ManisoftBluePalette.WarningAmber
+                                                else -> ManisoftBluePalette.SkyCyan
+                                            }
+                                        )
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${evt.action} • ${evt.targetLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ManisoftBluePalette.TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = evt.summary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ManisoftBluePalette.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "Active Stories Moderation (${activeStatuses.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = ManisoftBluePalette.TextPrimary,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+
+        if (activeStatuses.isEmpty()) {
+            item {
+                Text(
+                    text = "No active 24h stories on Elzi right now.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ManisoftBluePalette.TextSecondary,
+                )
+            }
+        } else {
+            items(activeStatuses, key = { it.id }) { status ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = ManisoftBluePalette.CardNavy,
+                    border = BorderStroke(1.dp, ManisoftBluePalette.BorderBlue),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = status.authorName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ManisoftBluePalette.SkyCyan,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = status.text.ifBlank { "[Photo Story]" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ManisoftBluePalette.TextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (isOwnerAdmin) {
+                            IconButton(onClick = { onDeleteStatus(status.id) }) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteForever,
+                                    contentDescription = "Delete Story",
+                                    tint = ManisoftBluePalette.AlertCrimson,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+@Composable
+private fun BlueMetricTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(14.dp),
+        color = ManisoftBluePalette.ElevatedNavy,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(value, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleLarge,
+                color = accent,
+                fontWeight = FontWeight.ExtraBold,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = ManisoftBluePalette.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
+
+@Composable
+private fun ServiceStatusPill(label: String, enabled: Boolean) {
+    val accent = if (enabled) ManisoftBluePalette.OnlineGreen else ManisoftBluePalette.AlertCrimson
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = accent.copy(alpha = 0.16f),
+        border = BorderStroke(0.8.dp, accent.copy(alpha = 0.55f)),
+    ) {
+        Text(
+            text = if (enabled) "$label: ON" else "$label: PAUSED",
+            style = MaterialTheme.typography.labelSmall,
+            color = accent,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+private fun ManisoftSecurityTab(
+    newPin: String,
+    onPinChange: (String) -> Unit,
+    stealthMode: Boolean,
+    onStealthChange: (Boolean) -> Unit,
+    rawCipherRecords: List<RawCipherRecord>,
+    onSave: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = ManisoftBluePalette.CardNavy,
+                border = BorderStroke(1.dp, ManisoftBluePalette.BorderBlue),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Security, contentDescription = null, tint = ManisoftBluePalette.SkyCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Passcode & Stealth Privacy",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ManisoftBluePalette.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = onPinChange,
+                        label = { Text("Command Center Passcode") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        colors = manisoftBlueTextFieldColors(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.VisibilityOff, contentDescription = null, tint = ManisoftBluePalette.SkyCyan)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Stealth Preview Mode",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ManisoftBluePalette.TextPrimary,
+                            )
+                            Text(
+                                text = "Mask message previews on your Chats list screen",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ManisoftBluePalette.TextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = stealthMode,
+                            onCheckedChange = onStealthChange,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = ManisoftBluePalette.RoyalBlue,
+                            ),
+                        )
+                    }
+
+                    Button(
+                        onClick = onSave,
+                        enabled = newPin.length >= 4,
+                        colors = ButtonDefaults.buttonColors(containerColor = ManisoftBluePalette.RoyalBlue),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Save Security Settings", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = ManisoftBluePalette.BadgeBg,
+                border = BorderStroke(1.dp, ManisoftBluePalette.SkyCyan.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, tint = ManisoftBluePalette.SkyCyan)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Live AES-256-GCM Ciphertext Inspector — zero plaintext ever leaves devices.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ManisoftBluePalette.TextPrimary,
+                    )
+                }
+            }
+        }
+
+        if (rawCipherRecords.isEmpty()) {
+            item {
+                Text(
+                    text = "Open any chat to inspect its live AES-256-GCM ciphertexts here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ManisoftBluePalette.TextSecondary,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+        } else {
+            items(rawCipherRecords, key = { it.messageId }) { rec ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ManisoftBluePalette.CardNavy,
+                    border = BorderStroke(1.dp, ManisoftBluePalette.BorderBlue),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "${rec.senderName} • ${rec.messageType.uppercase()}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ManisoftBluePalette.SkyCyan,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = formatMessageTime(rec.createdAtMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ManisoftBluePalette.TextSecondary,
+                            )
+                        }
+                        Text(
+                            text = "CT: ${rec.ciphertextPreview}",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextPrimary,
+                        )
+                        Text(
+                            text = "IV: ${rec.ivPreview}" + if (rec.hasEncryptedMedia) "  •  [+AES MEDIA]" else "",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+@Composable
+fun manisoftBlueTextFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = ManisoftBluePalette.TextPrimary,
+    unfocusedTextColor = ManisoftBluePalette.TextPrimary,
+    focusedBorderColor = ManisoftBluePalette.SkyCyan,
+    unfocusedBorderColor = ManisoftBluePalette.BorderBlue,
+    focusedLabelColor = ManisoftBluePalette.SkyCyan,
+    unfocusedLabelColor = ManisoftBluePalette.TextSecondary,
+    cursorColor = ManisoftBluePalette.SkyCyan,
+    focusedContainerColor = ManisoftBluePalette.ElevatedNavy,
+    unfocusedContainerColor = ManisoftBluePalette.ElevatedNavy,
+)

@@ -356,3 +356,485 @@ test("Statuses & Calls: discoverable statuses and terminal-locked calls enforce 
     })
   );
 });
+
+// 6. Reports, Mani$oft Admin Privileges, & Official Sender Messaging
+test("Mani$oft Admin & Reports: users file reports, only verified admin moderates/deletes users & sends official comms", async () => {
+  const ADMIN_UID = "manisoft_owner_uid";
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const fakeAdminDb = testEnv.authenticatedContext("fake_admin", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: false,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(5000);
+
+  // Unauthenticated cannot read reports
+  await assertFails(unauthDb.collection("reports").get());
+
+  // Seed Bob's user account, hidden directory profile, and status
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).set({
+      userId: BOB_UID,
+      email: "bob@gmail.com",
+      secretPin: "$$manisoft11",
+      stealthMode: false,
+      dataSaverEnabled: false,
+      readReceiptsEnabled: true,
+      pinnedChatIds: [],
+      mutedChatIds: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("directory").doc(BOB_UID).set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      handle: "bob_elzi",
+      statusBio: "Stealth user",
+      avatarColor: 2,
+      publicKey: SAMPLE_PUBKEY,
+      keyFingerprint: "ABCD 1234",
+      discoverable: false,
+      online: true,
+      lastSeenAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("statuses").doc("bob_status_1").set({
+      userId: BOB_UID,
+      authorName: "Bob",
+      authorColor: 2,
+      statusType: "text",
+      text: "Moderation test story",
+      bgColorIndex: 1,
+      discoverable: true,
+      viewerUids: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice files a report against Bob
+  await assertSucceeds(
+    aliceDb.collection("reports").doc("rep_1").set({
+      reporterUid: ALICE_UID,
+      reporterName: "Alice",
+      reportedUid: BOB_UID,
+      reportedName: "Bob",
+      chatId: `dm_${ALICE_UID}_${BOB_UID}`,
+      reason: "Spam",
+      details: "Unsolicited spam messages.",
+      status: "open",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice can read her own report; cannot resolve it or list everyone's reports
+  await assertSucceeds(aliceDb.collection("reports").where("reporterUid", "==", ALICE_UID).get());
+  await assertFails(aliceDb.collection("reports").get());
+  await assertFails(aliceDb.collection("reports").doc("rep_1").update({ status: "resolved", updatedAt: pastDate(500) }));
+
+  // Bob cannot read Alice's report; unverified admin email cannot act as admin
+  await assertFails(bobDb.collection("reports").doc("rep_1").get());
+  await assertFails(fakeAdminDb.collection("reports").get());
+  await assertFails(fakeAdminDb.collection("directory").get());
+
+  // Verified Mani$oft Admin lists ALL reports & ALL directory users (including hidden)
+  await assertSucceeds(adminDb.collection("reports").get());
+  await assertSucceeds(adminDb.collection("directory").get());
+
+  // Admin resolves the report with an adminNote
+  await assertSucceeds(
+    adminDb.collection("reports").doc("rep_1").update({
+      status: "resolved",
+      adminNote: "Warned user via ELZI| • |MANI$OFT",
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Admin sends an official message as "ELZI| • |MANI$OFT" & posts an official story
+  const officialChatId = `dm_${ADMIN_UID}_${BOB_UID}`;
+  await assertSucceeds(
+    adminDb.collection("chats").doc(officialChatId).set({
+      participantUids: [ADMIN_UID, BOB_UID],
+      creatorUid: ADMIN_UID,
+      peerUid: BOB_UID,
+      creatorName: "ELZI| • |MANI$OFT",
+      peerName: "Bob",
+      creatorPublicKey: SAMPLE_PUBKEY,
+      peerPublicKey: SAMPLE_PUBKEY,
+      chatType: "direct",
+      disappearingSeconds: 0,
+      lastCiphertext: "",
+      lastIv: "",
+      lastMessageType: "none",
+      lastSenderUid: "",
+      lastMessageAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("chats").doc(officialChatId).collection("messages").doc("official_msg_1").set({
+      chatId: officialChatId,
+      senderUid: ADMIN_UID,
+      senderName: "ELZI| • |MANI$OFT",
+      participantUids: [ADMIN_UID, BOB_UID],
+      messageType: "text",
+      ciphertext: "YWJjZGVmMTIzNDU2",
+      iv: "MTIzNDU2Nzg5MDEy",
+      senderPublicKey: SAMPLE_PUBKEY,
+      readBy: [ADMIN_UID],
+      deleted: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("statuses").doc("official_story_1").set({
+      userId: ADMIN_UID,
+      authorName: "ELZI| • |MANI$OFT",
+      authorColor: 0,
+      statusType: "text",
+      text: "Official Elzi system announcement.",
+      bgColorIndex: 2,
+      discoverable: true,
+      viewerUids: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Regular user cannot delete Bob or Bob's status
+  await assertFails(aliceDb.collection("directory").doc(BOB_UID).delete());
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).delete());
+  await assertFails(aliceDb.collection("statuses").doc("bob_status_1").delete());
+
+  // Verified Mani$oft Admin suspends/updates discoverable, moderates status, deletes user & deletes report
+  await assertSucceeds(
+    adminDb.collection("directory").doc(BOB_UID).update({
+      discoverable: true,
+      statusBio: "Reviewed by Mani$oft",
+      updatedAt: pastDate(600),
+    })
+  );
+  await assertSucceeds(adminDb.collection("statuses").doc("bob_status_1").delete());
+  await assertSucceeds(adminDb.collection("directory").doc(BOB_UID).delete());
+  await assertSucceeds(adminDb.collection("users").doc(BOB_UID).delete());
+  await assertSucceeds(adminDb.collection("reports").doc("rep_1").delete());
+});
+
+// 7. Live Global Platform Controls (/platform_config/global)
+test("PlatformConfig: all signed-in users can read global config, ONLY verified Mani$oft Admin can write", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("manisoft_owner_uid", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(2000);
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection("platform_config").doc("global").get());
+
+  // Regular user cannot write platform config
+  await assertFails(
+    aliceDb.collection("platform_config").doc("global").set({
+      bannerText: "Hacked",
+      bannerSeverity: "alert",
+      allowStories: false,
+      allowCalls: false,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      maintenanceMode: true,
+      updatedBy: "Alice",
+      updatedAt: ts,
+    })
+  );
+
+  // Verified admin creates and updates global config (including suspendedUids, slowModeSeconds, version gate & kill switch)
+  await assertSucceeds(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Welcome to Elzi 2.0!",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      maintenanceMode: false,
+      suspendedUids: [BOB_UID],
+      slowModeSeconds: 15,
+      latestVersionCode: 3,
+      minRequiredVersionCode: 2,
+      updateWarningMessage: "Please update Elzi to v2.0 for new security fixes.",
+      updateUrl: "https://elzi.manisoft.app/download",
+      appKillSwitch: false,
+      killSwitchMessage: "",
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: ts,
+    })
+  );
+
+  // Non-HTTPS updateUrl (e.g., javascript: or http:) is rejected server-side
+  await assertFails(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Bad link",
+      bannerSeverity: "alert",
+      allowStories: true,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      maintenanceMode: false,
+      updateUrl: "javascript:alert(1)",
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: ts,
+    })
+  );
+
+  // Invalid slowModeSeconds interval is rejected
+  await assertFails(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Invalid slow mode",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      maintenanceMode: false,
+      suspendedUids: [],
+      slowModeSeconds: 999,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: ts,
+    })
+  );
+
+  // Regular signed-in user can read /platform_config/global (cannot list collection or delete)
+  await assertSucceeds(aliceDb.collection("platform_config").doc("global").get());
+  await assertFails(aliceDb.collection("platform_config").get());
+  await assertFails(adminDb.collection("platform_config").doc("global").delete());
+});
+
+// 8. Immutable Mani$oft Owner Audit Trail (/admin_audit_logs)
+test("AdminAuditLogs: strictly verified Mani$oft Admin read/create/delete, immutable (no updates), regular users denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminUid = "manisoft_owner_uid";
+  const adminDb = testEnv.authenticatedContext(adminUid, {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(1500);
+
+  const validAudit = {
+    action: "UPDATE_PLATFORM_CONFIG",
+    category: "controls",
+    severity: "info",
+    actorUid: adminUid,
+    actorName: "ELZI| • |MANI$OFT",
+    targetLabel: "Global Config",
+    summary: "Published global announcement banner.",
+    createdAt: ts,
+  };
+
+  // Unauth and regular user denied
+  await assertFails(unauthDb.collection("admin_audit_logs").get());
+  await assertFails(aliceDb.collection("admin_audit_logs").get());
+  await assertFails(aliceDb.collection("admin_audit_logs").doc("evt_1").set({ ...validAudit, actorUid: ALICE_UID }));
+
+  // Verified admin creates and reads audit logs
+  await assertSucceeds(adminDb.collection("admin_audit_logs").doc("evt_1").set(validAudit));
+  await assertSucceeds(adminDb.collection("admin_audit_logs").get());
+  await assertSucceeds(adminDb.collection("admin_audit_logs").doc("evt_1").get());
+
+  // Audit entries are strictly immutable (even admin cannot tamper)
+  await assertFails(adminDb.collection("admin_audit_logs").doc("evt_1").update({ summary: "Tampered" }));
+
+  // Regular user cannot read or delete; admin can prune
+  await assertFails(aliceDb.collection("admin_audit_logs").doc("evt_1").get());
+  await assertFails(aliceDb.collection("admin_audit_logs").doc("evt_1").delete());
+  await assertSucceeds(adminDb.collection("admin_audit_logs").doc("evt_1").delete());
+});
+
+// 9. Group Admin Roles, Announcement Lock, Self-Leave & Mani$oft Owner Group Oversight
+test("Group Governance: admins manage settings/roles, announcement lock blocks regular members, and Mani$oft admin oversees groups without reading DMs", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("manisoft_owner_uid", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(4000);
+  const groupId = "grp_governance_1";
+  const privateDmId = `dm_${ALICE_UID}_${BOB_UID}`;
+
+  // Seed a private DM to confirm Mani$oft owner still cannot read private 1:1 chats
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(privateDmId).set({
+      participantUids: [ALICE_UID, BOB_UID],
+      creatorUid: ALICE_UID,
+      peerUid: BOB_UID,
+      creatorName: "Alice",
+      peerName: "Bob",
+      creatorPublicKey: SAMPLE_PUBKEY,
+      peerPublicKey: SAMPLE_PUBKEY,
+      chatType: "direct",
+      disappearingSeconds: 0,
+      lastCiphertext: "",
+      lastIv: "",
+      lastMessageType: "none",
+      lastSenderUid: "",
+      lastMessageAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice creates a group with Bob
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(groupId).set({
+      participantUids: [ALICE_UID, BOB_UID],
+      creatorUid: ALICE_UID,
+      peerUid: ALICE_UID,
+      creatorName: "Alice",
+      peerName: "Elzi Builders",
+      creatorPublicKey: SAMPLE_PUBKEY,
+      peerPublicKey: SAMPLE_PUBKEY,
+      chatType: "group",
+      groupName: "Elzi Builders",
+      groupColor: 2,
+      groupDescription: "Official squad chat",
+      adminUids: [ALICE_UID],
+      adminOnlyPosting: false,
+      groupSlowModeSeconds: 0,
+      encryptedGroupKeys: {},
+      disappearingSeconds: 0,
+      lastCiphertext: "",
+      lastIv: "",
+      lastMessageType: "none",
+      lastSenderUid: "",
+      lastMessageAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Non-admin Bob cannot lock group or edit group metadata
+  await assertFails(
+    bobDb.collection("chats").doc(groupId).update({
+      adminOnlyPosting: true,
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Group Admin Alice enables announcement lock + 15s group slow mode + description
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(groupId).update({
+      adminOnlyPosting: true,
+      groupSlowModeSeconds: 15,
+      groupDescription: "Announcements only for now",
+      updatedAt: pastDate(1400),
+    })
+  );
+
+  // Invalid groupSlowModeSeconds rejected
+  await assertFails(
+    aliceDb.collection("chats").doc(groupId).update({
+      groupSlowModeSeconds: 45,
+      updatedAt: pastDate(1300),
+    })
+  );
+
+  // While adminOnlyPosting is true, non-admin Bob is blocked from sending messages; Admin Alice succeeds
+  await assertFails(
+    bobDb.collection("chats").doc(groupId).collection("messages").doc("msg_bob_blocked").set({
+      chatId: groupId,
+      senderUid: BOB_UID,
+      senderName: "Bob",
+      participantUids: [ALICE_UID, BOB_UID],
+      messageType: "text",
+      ciphertext: "YWJjZGVmMTIzNDU2",
+      iv: "MTIzNDU2Nzg5MDEy",
+      senderPublicKey: SAMPLE_PUBKEY,
+      readBy: [BOB_UID],
+      deleted: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(groupId).collection("messages").doc("msg_alice_ok").set({
+      chatId: groupId,
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      participantUids: [ALICE_UID, BOB_UID],
+      messageType: "text",
+      ciphertext: "YWJjZGVmMTIzNDU2",
+      iv: "MTIzNDU2Nzg5MDEy",
+      senderPublicKey: SAMPLE_PUBKEY,
+      readBy: [ALICE_UID],
+      deleted: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice adds Eve and promotes Bob to group admin; Bob can now post in locked group
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(groupId).update({
+      participantUids: [ALICE_UID, BOB_UID, EVE_UID],
+      adminUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastDate(1200),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc(groupId).collection("messages").doc("msg_bob_admin").set({
+      chatId: groupId,
+      senderUid: BOB_UID,
+      senderName: "Bob",
+      participantUids: [ALICE_UID, BOB_UID, EVE_UID],
+      messageType: "text",
+      ciphertext: "YWJjZGVmMTIzNDU2",
+      iv: "MTIzNDU2Nzg5MDEy",
+      senderPublicKey: SAMPLE_PUBKEY,
+      readBy: [BOB_UID],
+      deleted: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Eve can voluntarily leave the group
+  await assertSucceeds(
+    eveDb.collection("chats").doc(groupId).update({
+      participantUids: [ALICE_UID, BOB_UID],
+      adminUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Mani$oft owner admin can list/moderate groups, but still CANNOT read private 1:1 DMs
+  await assertSucceeds(adminDb.collection("chats").where("chatType", "==", "group").get());
+  await assertFails(adminDb.collection("chats").doc(privateDmId).get());
+  await assertSucceeds(
+    adminDb.collection("chats").doc(groupId).update({
+      adminOnlyPosting: false,
+      groupSlowModeSeconds: 30,
+      updatedAt: pastDate(800),
+    })
+  );
+  await assertSucceeds(adminDb.collection("chats").doc(groupId).delete());
+});
+
+
+
+
