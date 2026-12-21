@@ -24,6 +24,7 @@ import com.example.data.GhostPrivacyStore
 import com.example.data.MessageReminderStore
 import com.example.data.NotificationDeepLinkBus
 import com.example.data.NotificationPrefStore
+import com.example.data.OfflineOutboxStore
 import com.example.data.PinnedMessageStore
 import com.example.data.QuickReplySnippetStore
 import com.example.data.ScheduledMessageStore
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
         QuickReplySnippetStore.init(this)
         GhostPrivacyStore.init(this)
         NotificationPrefStore.init(this)
+        OfflineOutboxStore.init(this)
         ElziNotificationManager(this).ensureChannels()
         NotificationDeepLinkBus.publishFromIntent(intent)
         enableEdgeToEdge(

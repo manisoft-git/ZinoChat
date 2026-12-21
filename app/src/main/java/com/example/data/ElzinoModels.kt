@@ -226,6 +226,9 @@ data class CallLiveState(
     val txPackets: Int = 0,
     val rxPackets: Int = 0,
     val safetyCode: String = "",
+    val networkQuality: String = "HD", // "HD", "GOOD", "WEAK"
+    val packetIntervalMs: Int = 0,
+    val adaptiveDataSaver: Boolean = false,
 )
 
 data class ReplyContext(
@@ -258,6 +261,8 @@ data class DecryptedMessage(
     val encryptedVerified: Boolean,
     val createdAtMs: Long,
     val replyToId: String? = null,
+    val sendFailed: Boolean = false,
+    val sendError: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -272,6 +277,8 @@ data class DecryptedMessage(
             readBy == other.readBy &&
             deleted == other.deleted &&
             pendingSync == other.pendingSync &&
+            sendFailed == other.sendFailed &&
+            sendError == other.sendError &&
             encryptedVerified == other.encryptedVerified &&
             createdAtMs == other.createdAtMs &&
             (decryptedMediaBytes?.size == other.decryptedMediaBytes?.size)
@@ -284,6 +291,7 @@ data class DecryptedMessage(
         result = 31 * result + readBy.hashCode()
         result = 31 * result + deleted.hashCode()
         result = 31 * result + pendingSync.hashCode()
+        result = 31 * result + sendFailed.hashCode()
         return result
     }
 }

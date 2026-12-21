@@ -289,24 +289,26 @@ class ElziCryptoManager(context: Context) {
     private fun saveKeyPair(uid: String, pair: KeyPair) {
         val pubBase64 = Base64.encodeToString(pair.public.encoded, Base64.NO_WRAP)
         val privBytes = pair.private.encoded
-        val masterKey = getOrCreateKeystoreMasterKey()
-        if (masterKey != null) {
+        val wrappedPair = runCatching {
+            val masterKey = getOrCreateKeystoreMasterKey() ?: return@runCatching null
             val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, masterKey)
             val wrappedPriv = cipher.doFinal(privBytes)
             val iv = cipher.iv
-            prefs.edit()
-                .putString(keyPub(uid), pubBase64)
-                .putString(keyPrivWrapped(uid), Base64.encodeToString(wrappedPriv, Base64.NO_WRAP))
-                .putString(keyPrivIv(uid), Base64.encodeToString(iv, Base64.NO_WRAP))
-                .putString(keyPrivFallback(uid), Base64.encodeToString(privBytes, Base64.NO_WRAP))
-                .commit()
-        } else {
-            prefs.edit()
-                .putString(keyPub(uid), pubBase64)
-                .putString(keyPrivFallback(uid), Base64.encodeToString(privBytes, Base64.NO_WRAP))
-                .commit()
+            Base64.encodeToString(wrappedPriv, Base64.NO_WRAP) to Base64.encodeToString(iv, Base64.NO_WRAP)
+        }.onFailure { err ->
+            Log.w(TAG, "Keystore wrap skipped, using app-private fallback: ${err.message}")
+        }.getOrNull()
+
+        val editor = prefs.edit()
+            .putString(keyPub(uid), pubBase64)
+            .putString(keyPrivFallback(uid), Base64.encodeToString(privBytes, Base64.NO_WRAP))
+        if (wrappedPair != null) {
+            editor
+                .putString(keyPrivWrapped(uid), wrappedPair.first)
+                .putString(keyPrivIv(uid), wrappedPair.second)
         }
+        editor.commit()
     }
 
     private fun loadKeyPair(uid: String): KeyPair? {

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
@@ -310,28 +311,47 @@ fun ActiveCallOverlay(
                                 )
                             }
                         } else {
+                            val qualityColor = when {
+                                !isConnected -> Color(0xFFFF8BC2)
+                                callLiveState.networkQuality == "WEAK" -> Color(0xFFFF6B6B)
+                                callLiveState.networkQuality == "GOOD" -> Color(0xFFF59E0B)
+                                else -> onlineGreen
+                            }
+                            val qualityLabel = when {
+                                !isConnected -> if (isVideoCall) "VIDEO" else "VOICE"
+                                callLiveState.rxPackets == 0 -> "SYNC"
+                                callLiveState.networkQuality == "WEAK" -> "ADAPTING"
+                                callLiveState.networkQuality == "GOOD" -> "GOOD"
+                                else -> "HD"
+                            }
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color.Black.copy(alpha = 0.32f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                color = Color.Black.copy(alpha = 0.36f),
+                                border = BorderStroke(1.dp, qualityColor.copy(alpha = 0.45f)),
+                                modifier = Modifier.testTag("call_quality_pill"),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isConnected && micHardwareActive) onlineGreen else Color(0xFFFF8BC2))
-                                    )
+                                    if (isConnected) {
+                                        Icon(
+                                            imageVector = Icons.Filled.SignalCellularAlt,
+                                            contentDescription = "Call signal quality $qualityLabel",
+                                            tint = qualityColor,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(if (micHardwareActive) onlineGreen else Color(0xFFFF8BC2))
+                                        )
+                                    }
                                     Text(
-                                        text = if (isConnected) {
-                                            if (callLiveState.rxPackets > 0) "LIVE" else "SYNC"
-                                        } else {
-                                            if (isVideoCall) "VIDEO" else "VOICE"
-                                        },
+                                        text = qualityLabel,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
@@ -674,7 +694,7 @@ fun ActiveCallOverlay(
                             CallCameraPreview(
                                 isFrontCamera = callLiveState.isFrontCamera,
                                 isStreamingEnabled = isConnected,
-                                dataSaverEnabled = dataSaverEnabled,
+                                dataSaverEnabled = dataSaverEnabled || callLiveState.adaptiveDataSaver,
                                 onFrameEncoded = onLocalVideoFrameCaptured,
                                 modifier = Modifier.fillMaxSize(),
                             )

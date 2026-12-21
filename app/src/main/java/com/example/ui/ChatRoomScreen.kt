@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Groups
@@ -98,6 +99,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material.icons.filled.Search
@@ -258,6 +260,8 @@ fun ChatRoomScreen(
     onAddGroupMembers: (List<DirectoryProfile>) -> Unit = {},
     onRemoveGroupMember: (String, String) -> Unit = { _, _ -> },
     onLeaveGroup: () -> Unit = {},
+    onRetryQueuedMessage: (String) -> Unit = {},
+    onDiscardQueuedMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (showBackButton) {
@@ -1218,6 +1222,8 @@ fun ChatRoomScreen(
                                 onReactionClick = { emoji -> onToggleReaction(msg, emoji) },
                                 onToggleChecklistItem = { itemIdx -> onToggleChecklistItem(msg, itemIdx) },
                                 onPlayTicTacToeMove = { cellIdx, symbol -> onPlayTicTacToeMove(msg, cellIdx, symbol) },
+                                onRetrySend = { onRetryQueuedMessage(msg.id) },
+                                onDiscardFailed = { onDiscardQueuedMessage(msg.id) },
                                 onSwipeReply = {
                                     if (!msg.deleted && !isSelectionMode) {
                                         replyTarget = ReplyContext(
@@ -2863,6 +2869,8 @@ private fun MessageBubble(
     onReactionClick: (String) -> Unit,
     onToggleChecklistItem: (Int) -> Unit,
     onPlayTicTacToeMove: (Int, String) -> Unit,
+    onRetrySend: () -> Unit = {},
+    onDiscardFailed: () -> Unit = {},
     onSwipeReply: () -> Unit,
     onQuotedReplyClick: () -> Unit,
     onLongPress: () -> Unit,
@@ -3603,21 +3611,31 @@ private fun MessageBubble(
                             color = secondaryBubbleTextColor,
                         )
                         if (isOutgoing) {
-                            val isReadByPeer = if (isVault) !message.pendingSync else message.readBy.size >= 2
+                            val isReadByPeer = if (isVault) (!message.pendingSync && !message.sendFailed) else message.readBy.size >= 2
                             val statusIcon = when {
+                                message.sendFailed -> Icons.Filled.ErrorOutline
                                 message.pendingSync -> Icons.Filled.Schedule
                                 isReadByPeer -> Icons.Filled.DoneAll
                                 else -> Icons.Filled.Check
                             }
                             val statusTint = when {
+                                message.sendFailed -> Color(0xFFFFB4AB)
                                 message.pendingSync -> elziColors.offlineAmber
                                 isReadByPeer -> Color.White
                                 else -> Color.White.copy(alpha = 0.72f)
                             }
+                            if (message.pendingSync && !message.sendFailed) {
+                                Text(
+                                    text = "queued",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = elziColors.offlineAmber,
+                                )
+                            }
                             Icon(
                                 imageVector = statusIcon,
                                 contentDescription = when {
-                                    message.pendingSync -> "Sending"
+                                    message.sendFailed -> "Failed to send"
+                                    message.pendingSync -> "Queued for delivery"
                                     isReadByPeer -> "Read"
                                     else -> "Sent"
                                 },
@@ -3625,6 +3643,57 @@ private fun MessageBubble(
                                 modifier = Modifier.size(14.dp),
                             )
                         }
+                    }
+                }
+            }
+
+            // Durable Outbox Failed Delivery Action Bar (Retry / Discard)
+            if (isOutgoing && message.sendFailed && !message.deleted) {
+                Row(
+                    modifier = Modifier.padding(top = 2.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ErrorOutline,
+                        contentDescription = null,
+                        tint = ErrorRed,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Not delivered",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ErrorRed,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    TextButton(
+                        onClick = onRetrySend,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("retry_msg_${message.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = "Retry",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    TextButton(
+                        onClick = onDiscardFailed,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("discard_msg_${message.id}"),
+                    ) {
+                        Text(
+                            text = "Discard",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

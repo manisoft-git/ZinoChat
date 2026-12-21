@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -32,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,13 +59,33 @@ fun ManisoftCallsTab(
     calls: List<CallSession>,
     isOwnerAdmin: Boolean,
     onForceEndCall: (CallSession) -> Unit,
+    onForceEndAllLiveCalls: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var filter by remember { mutableStateOf("all") } // all, active, video, voice
+    var confirmEndAllDialog by remember { mutableStateOf(false) }
 
     val activeCalls = remember(calls) { calls.filter { it.status == "ringing" || it.status == "connected" } }
     val videoCount = remember(calls) { calls.count { it.callType == "video" } }
     val voiceCount = remember(calls) { calls.count { it.callType != "video" } }
+    val totalMinutes = remember(calls) {
+        val totalSec = calls.sumOf { it.durationSec.coerceAtLeast(0L) }
+        if (totalSec == 0L) 0L else ((totalSec + 59L) / 60L)
+    }
+    val connectRatePct = remember(calls) {
+        if (calls.isEmpty()) 100
+        else {
+            val connectedOrEnded = calls.count { it.status == "connected" || (it.status == "ended" && it.durationSec > 0L) }
+            ((connectedOrEnded * 100) / calls.size).coerceIn(0, 100)
+        }
+    }
+    val missedRatePct = remember(calls) {
+        if (calls.isEmpty()) 0
+        else {
+            val missedOrDeclined = calls.count { it.status == "missed" || it.status == "declined" }
+            ((missedOrDeclined * 100) / calls.size).coerceIn(0, 100)
+        }
+    }
 
     val filteredCalls = remember(calls, filter) {
         when (filter) {
@@ -145,6 +167,98 @@ fun ManisoftCallsTab(
                     accent = ManisoftBluePalette.WarningAmber,
                     modifier = Modifier.weight(1f),
                 )
+            }
+        }
+
+        // Call Network Analytics Strip (Minutes, Connect Rate, Drop/Missed Rate)
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = ManisoftBluePalette.CardNavy,
+                border = BorderStroke(1.dp, ManisoftBluePalette.BorderBlue),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_call_analytics_strip"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${totalMinutes}m",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ManisoftBluePalette.SkyCyan,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Text(
+                            text = "Logged Talk Time",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "$connectRatePct%",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ManisoftBluePalette.OnlineGreen,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Text(
+                            text = "Connect Rate",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.End,
+                    ) {
+                        Text(
+                            text = "$missedRatePct%",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (missedRatePct >= 40) ManisoftBluePalette.AlertCrimson else ManisoftBluePalette.WarningAmber,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Text(
+                            text = "Missed / Drop",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Emergency Bulk Call Termination when live calls are active
+        if (isOwnerAdmin && activeCalls.isNotEmpty()) {
+            item {
+                Button(
+                    onClick = { confirmEndAllDialog = true },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ManisoftBluePalette.AlertCrimson,
+                        contentColor = Color.White,
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_force_end_all_calls_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CallEnd,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Emergency Stop • End All Live Calls (${activeCalls.size})",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
 
@@ -313,6 +427,41 @@ fun ManisoftCallsTab(
         }
 
         item { Spacer(Modifier.height(24.dp)) }
+    }
+
+    if (confirmEndAllDialog) {
+        AlertDialog(
+            onDismissRequest = { confirmEndAllDialog = false },
+            containerColor = ManisoftBluePalette.CardNavy,
+            titleContentColor = ManisoftBluePalette.TextPrimary,
+            textContentColor = ManisoftBluePalette.TextSecondary,
+            title = { Text("End All Live Calls?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "This immediately terminates all ${activeCalls.size} active ringing or connected calls across Elzi and logs a critical audit event."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmEndAllDialog = false
+                        onForceEndAllLiveCalls()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ManisoftBluePalette.AlertCrimson,
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier.testTag("admin_confirm_end_all_calls"),
+                ) {
+                    Text("Terminate All", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmEndAllDialog = false }) {
+                    Text("Cancel", color = ManisoftBluePalette.TextSecondary)
+                }
+            },
+        )
     }
 }
 

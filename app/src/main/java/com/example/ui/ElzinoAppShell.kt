@@ -208,6 +208,7 @@ private fun AuthenticatedElziShell(
                     networkMonitor = NetworkMonitor(app),
                     notificationManager = ElziNotificationManager(app),
                     currentUserId = currentUserId,
+                    appContext = app.applicationContext,
                 )
             }
         }
@@ -237,6 +238,7 @@ private fun AuthenticatedElziShell(
     val activeMessagesState by viewModel.activeMessagesState.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val queuedOutboxCount by viewModel.queuedOutboxCount.collectAsStateWithLifecycle()
     val isSendingMedia by viewModel.isSendingMedia.collectAsStateWithLifecycle()
     val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
     val recordingSeconds by viewModel.recordingSeconds.collectAsStateWithLifecycle()
@@ -436,6 +438,8 @@ private fun AuthenticatedElziShell(
                 viewModel.removeGroupMember(openChat.thread, targetUid, targetName)
             },
             onLeaveGroup = { viewModel.leaveGroup(openChat.thread) },
+            onRetryQueuedMessage = { msgId -> viewModel.retryQueuedMessage(openChat, msgId) },
+            onDiscardQueuedMessage = viewModel::discardQueuedMessage,
             modifier = modifier,
         )
     }
@@ -540,7 +544,9 @@ private fun AuthenticatedElziShell(
                                     .weight(1f)
                                     .statusBarsPadding()
                             ) {
-                                AnimatedVisibility(visible = !isOnline) { OfflineStatusBanner() }
+                                AnimatedVisibility(visible = !isOnline || queuedOutboxCount > 0) {
+                                    OfflineStatusBanner(queuedOutboxCount = queuedOutboxCount)
+                                }
                                 AnimatedVisibility(visible = showOwnerOverrideBanner) {
                                     OwnerLifecycleOverrideBanner(
                                         platformConfig = platformConfig,
@@ -581,7 +587,9 @@ private fun AuthenticatedElziShell(
                                     .fillMaxHeight()
                                     .statusBarsPadding()
                             ) {
-                                AnimatedVisibility(visible = !isOnline) { OfflineStatusBanner() }
+                                AnimatedVisibility(visible = !isOnline || queuedOutboxCount > 0) {
+                                    OfflineStatusBanner(queuedOutboxCount = queuedOutboxCount)
+                                }
                                 AnimatedVisibility(visible = showOwnerOverrideBanner) {
                                     OwnerLifecycleOverrideBanner(
                                         platformConfig = platformConfig,
@@ -769,8 +777,8 @@ private fun AuthenticatedElziShell(
                                 .fillMaxSize()
                                 .padding(innerPadding)
                         ) {
-                            AnimatedVisibility(visible = !isOnline) {
-                                OfflineStatusBanner()
+                            AnimatedVisibility(visible = !isOnline || queuedOutboxCount > 0) {
+                                OfflineStatusBanner(queuedOutboxCount = queuedOutboxCount)
                             }
                             AnimatedVisibility(visible = showOwnerOverrideBanner) {
                                 OwnerLifecycleOverrideBanner(
@@ -933,6 +941,7 @@ private fun AuthenticatedElziShell(
             onRemoveGroupMember = viewModel::adminRemoveGroupMember,
             onDissolveGroup = viewModel::adminDissolveGroup,
             onForceEndCall = viewModel::adminForceEndCall,
+            onForceEndAllLiveCalls = viewModel::adminForceEndAllLiveCalls,
             onSendOfficialMessage = viewModel::adminSendOfficialMessage,
             onBroadcastOfficialMessage = viewModel::adminBroadcastOfficialMessage,
             onPostOfficialStatus = viewModel::adminPostOfficialStatus,

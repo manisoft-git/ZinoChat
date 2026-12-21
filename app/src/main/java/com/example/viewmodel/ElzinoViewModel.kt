@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
@@ -23,7 +24,9 @@ import com.example.data.MANISOFT_ADMIN_EMAIL
 import com.example.data.MediaProcessor
 import com.example.data.NetworkMonitor
 import com.example.data.OFFICIAL_ADMIN_SENDER
+import com.example.data.OfflineOutboxStore
 import com.example.data.PlatformConfig
+import com.example.data.QueuedOutboxMessage
 import com.example.data.RawCipherRecord
 import com.example.data.ReplyContext
 import com.example.data.StarredMessage
@@ -69,6 +72,7 @@ class ElziViewModel(
     networkMonitor: NetworkMonitor,
     private val notificationManager: ElziNotificationManager,
     val currentUserId: String,
+    private val appContext: Context? = null,
 ) : ViewModel() {
 
     private val _identityKeys = MutableStateFlow(cryptoManager.getOrCreateIdentityKeys(currentUserId))
@@ -129,6 +133,7 @@ class ElziViewModel(
     private var callMediaObserverJob: Job? = null
     private var callTimerJob: Job? = null
     private var callRingTimeoutJob: Job? = null
+    private var callQualityMonitorJob: Job? = null
 
     private var activeCallCoordinatedId: String? = null
     private var activeCallCoordinatedStatus: String? = null
@@ -141,6 +146,10 @@ class ElziViewModel(
     private var rxStateSeq: Long = -1L
     @Volatile
     private var lastVideoTxMs: Long = 0L
+    @Volatile
+    private var lastRemoteCallPacketMs: Long = 0L
+
+    private val inFlightOutboxIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     @Volatile
     private var isAppInForeground: Boolean = true
@@ -149,18 +158,6 @@ class ElziViewModel(
     private var lastNotifiedCallId: String? = null
     private var reportsNotificationHydrated: Boolean = false
     private val knownReportIds = mutableSetOf<String>()
-
-    init {
-        viewModelScope.launch {
-            repository.bootstrapAuthenticatedUser(_identityKeys.value, cryptoManager)
-                .onSuccess { resolvedKeys ->
-                    _identityKeys.value = resolvedKeys
-                }
-                .onFailure { Log.w(TAG, "Bootstrap warning: ${it.localizedMessage}") }
-        }
-        startNotificationWatchers()
-        startCallMediaCoordinator()
-    }
 
     fun setAppInForeground(foreground: Boolean) {
         isAppInForeground = foreground
@@ -531,25 +528,79 @@ class ElziViewModel(
                         Log.w(TAG, "Messages stream error", root)
                         emit(UiState.Error(root.message ?: "Unable to read messages"))
                     }
-                    .combine(_pendingMessages) { remoteState, pendingMap ->
-                        val pendingForChat = pendingMap[chatItem.thread.id].orEmpty()
-                        if (pendingForChat.isEmpty()) {
-                            remoteState
-                        } else if (remoteState is UiState.Success) {
-                            val syncedIds = remoteState.data.mapTo(HashSet()) { it.id }
-                            val stillPending = pendingForChat.filterNot { it.id in syncedIds }
-                            if (stillPending.isEmpty()) {
+                    .let { remoteFlow ->
+                        combine(remoteFlow, _pendingMessages, OfflineOutboxStore.items) { remoteState, pendingMap, outboxAll ->
+                            val pendingForChat = pendingMap[chatItem.thread.id].orEmpty()
+                            val senderLabel = ownProfile.value?.displayName?.ifBlank { "Elzi User" } ?: "Elzi User"
+                            val outboxForChat = outboxAll
+                                .filter { it.ownerUid == currentUserId && it.chatId == chatItem.thread.id }
+                                .map { queued ->
+                                    DecryptedMessage(
+                                        id = queued.id,
+                                        chatId = queued.chatId,
+                                        senderUid = currentUserId,
+                                        senderName = senderLabel,
+                                        messageType = "text",
+                                        plaintext = queued.plaintext,
+                                        decryptedMediaBytes = null,
+                                        mediaWidth = 0,
+                                        mediaHeight = 0,
+                                        mediaMimeType = "",
+                                        mediaFileName = "",
+                                        mediaDurationSec = 0,
+                                        replyToSender = queued.replyToSender,
+                                        replyToSnippet = queued.replyToSnippet,
+                                        reactions = emptyMap(),
+                                        edited = false,
+                                        forwarded = queued.forwarded,
+                                        readBy = listOf(currentUserId),
+                                        deleted = false,
+                                        pendingSync = !queued.failed,
+                                        encryptedVerified = true,
+                                        createdAtMs = queued.createdAtMs,
+                                        replyToId = queued.replyToId,
+                                        sendFailed = queued.failed,
+                                        sendError = queued.errorMessage,
+                                    )
+                                }
+                            val localOverlay = (outboxForChat + pendingForChat).distinctBy { it.id }
+                            if (localOverlay.isEmpty()) {
                                 remoteState
+                            } else if (remoteState is UiState.Success) {
+                                val syncedIds = remoteState.data.mapTo(HashSet()) { it.id }
+                                val stillPending = localOverlay.filterNot { it.id in syncedIds }
+                                if (stillPending.isEmpty()) {
+                                    remoteState
+                                } else {
+                                    UiState.Success((remoteState.data + stillPending).sortedBy { it.createdAtMs })
+                                }
                             } else {
-                                UiState.Success((remoteState.data + stillPending).sortedBy { it.createdAtMs })
+                                remoteState
                             }
-                        } else {
-                            remoteState
                         }
                     }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+    val queuedOutboxCount: StateFlow<Int> = OfflineOutboxStore.items
+        .map { list -> list.count { it.ownerUid == currentUserId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), 0)
+
+    // CRITICAL: Keep init strictly AFTER every StateFlow property declaration so
+    // Dispatchers.Main.immediate collectors never see uninitialized (null) StateFlows.
+    init {
+        viewModelScope.launch {
+            repository.bootstrapAuthenticatedUser(_identityKeys.value, cryptoManager)
+                .onSuccess { resolvedKeys ->
+                    _identityKeys.value = resolvedKeys
+                }
+                .onFailure { Log.w(TAG, "Bootstrap warning: ${it.localizedMessage}") }
+        }
+        startNotificationWatchers()
+        startCallMediaCoordinator()
+        startOfflineOutboxAutoFlusher()
+    }
 
     fun selectChat(chatId: String?) {
         voiceNoteManager.stopPlayback()
@@ -831,54 +882,172 @@ class ElziViewModel(
         }
         val cleanText = plaintext.trim()
         if (cleanText.isEmpty()) return
-        val me = ownProfile.value ?: return
+        val me = ownProfile.value ?: DirectoryProfile(
+            userId = currentUserId,
+            displayName = Firebase.auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Elzi User",
+            publicKey = _identityKeys.value.publicKeyBase64,
+        )
         val keys = _identityKeys.value
         val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys)
         val clientId = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
         val nowMs = System.currentTimeMillis()
         lastSentByChatMs[chatItem.thread.id] = nowMs
-        val optimistic = DecryptedMessage(
+
+        val queuedItem = QueuedOutboxMessage(
             id = clientId,
+            ownerUid = currentUserId,
             chatId = chatItem.thread.id,
-            senderUid = currentUserId,
-            senderName = me.displayName.ifBlank { "Elzi User" },
-            messageType = "text",
             plaintext = cleanText,
-            decryptedMediaBytes = null,
-            mediaWidth = 0,
-            mediaHeight = 0,
-            mediaMimeType = "",
-            mediaFileName = "",
-            mediaDurationSec = 0,
+            replyToId = replyTo?.messageId,
             replyToSender = replyTo?.senderName,
             replyToSnippet = replyTo?.snippet,
-            reactions = emptyMap(),
-            edited = false,
             forwarded = forwarded,
-            readBy = listOf(currentUserId),
-            deleted = false,
-            pendingSync = true,
-            encryptedVerified = true,
             createdAtMs = nowMs,
-            replyToId = replyTo?.messageId,
+            failed = false,
+            errorMessage = null,
         )
-        enqueuePendingMessage(chatItem.thread.id, optimistic)
+        OfflineOutboxStore.enqueue(appContext, queuedItem)
+
+        if (!isOnline.value) {
+            _statusBanner.value = "Offline — message queued & will auto-send when back online"
+            return
+        }
+
+        if (!inFlightOutboxIds.add(clientId)) return
         viewModelScope.launch {
-            repository.sendEncryptedText(
-                chat = chatItem.thread,
-                sender = me,
-                plaintext = cleanText,
-                sessionKey = sessionKey,
-                cryptoManager = cryptoManager,
-                replyTo = replyTo,
-                forwarded = forwarded,
-                senderPublicKey = keys.publicKeyBase64,
-                clientMessageId = clientId,
-            ).onSuccess {
-                dequeuePendingMessage(chatItem.thread.id, clientId)
-            }.onFailure {
-                dequeuePendingMessage(chatItem.thread.id, clientId)
-                _statusBanner.value = it.localizedMessage ?: "Failed to send message"
+            try {
+                repository.sendEncryptedText(
+                    chat = chatItem.thread,
+                    sender = me,
+                    plaintext = cleanText,
+                    sessionKey = sessionKey,
+                    cryptoManager = cryptoManager,
+                    replyTo = replyTo,
+                    forwarded = forwarded,
+                    senderPublicKey = keys.publicKeyBase64,
+                    clientMessageId = clientId,
+                ).onSuccess {
+                    OfflineOutboxStore.remove(appContext, clientId)
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Failed to send message"
+                    OfflineOutboxStore.markFailed(appContext, clientId, msg)
+                    _statusBanner.value = "Message saved in outbox — tap Retry when ready"
+                }
+            } finally {
+                inFlightOutboxIds.remove(clientId)
+            }
+        }
+    }
+
+    fun retryQueuedMessage(chatItem: ChatListItem, messageId: String) {
+        val queued = OfflineOutboxStore.forOwner(currentUserId).firstOrNull { it.id == messageId } ?: return
+        if (!isOnline.value) {
+            OfflineOutboxStore.markRetrying(appContext, messageId)
+            _statusBanner.value = "Waiting for network — will auto-send on reconnect"
+            return
+        }
+        val me = ownProfile.value ?: DirectoryProfile(
+            userId = currentUserId,
+            displayName = Firebase.auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Elzi User",
+            publicKey = _identityKeys.value.publicKeyBase64,
+        )
+        if (!inFlightOutboxIds.add(messageId)) return
+        OfflineOutboxStore.markRetrying(appContext, messageId)
+        val replyCtx = if (!queued.replyToId.isNullOrBlank() && !queued.replyToSender.isNullOrBlank()) {
+            ReplyContext(
+                messageId = queued.replyToId,
+                senderName = queued.replyToSender,
+                snippet = queued.replyToSnippet.orEmpty(),
+            )
+        } else null
+        val keys = _identityKeys.value
+        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys)
+        viewModelScope.launch {
+            try {
+                repository.sendEncryptedText(
+                    chat = chatItem.thread,
+                    sender = me,
+                    plaintext = queued.plaintext,
+                    sessionKey = sessionKey,
+                    cryptoManager = cryptoManager,
+                    replyTo = replyCtx,
+                    forwarded = queued.forwarded,
+                    senderPublicKey = keys.publicKeyBase64,
+                    clientMessageId = queued.id,
+                ).onSuccess {
+                    OfflineOutboxStore.remove(appContext, queued.id)
+                    _statusBanner.value = "Message delivered"
+                }.onFailure { err ->
+                    OfflineOutboxStore.markFailed(appContext, queued.id, err.localizedMessage ?: "Retry failed")
+                }
+            } finally {
+                inFlightOutboxIds.remove(messageId)
+            }
+        }
+    }
+
+    fun discardQueuedMessage(messageId: String) {
+        OfflineOutboxStore.remove(appContext, messageId)
+        dequeuePendingMessage(_selectedChatId.value.orEmpty(), messageId)
+        _statusBanner.value = "Unsent message discarded"
+    }
+
+    private fun startOfflineOutboxAutoFlusher() {
+        viewModelScope.launch {
+            combine(isOnline, ownProfile, chatsState) { online, profile, chatsUi ->
+                Triple(online, profile, (chatsUi as? UiState.Success)?.data.orEmpty())
+            }.collect { (online, profile, chats) ->
+                if (!online || chats.isEmpty()) return@collect
+                val queued = OfflineOutboxStore.forOwner(currentUserId)
+                if (queued.isEmpty()) return@collect
+                val sender = profile ?: DirectoryProfile(
+                    userId = currentUserId,
+                    displayName = Firebase.auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Elzi User",
+                    publicKey = _identityKeys.value.publicKeyBase64,
+                )
+                var deliveredCount = 0
+                for (item in queued) {
+                    val targetChat = chats.firstOrNull { it.thread.id == item.chatId } ?: continue
+                    if (!inFlightOutboxIds.add(item.id)) continue
+                    try {
+                        OfflineOutboxStore.markRetrying(appContext, item.id)
+                        val replyCtx = if (!item.replyToId.isNullOrBlank() && !item.replyToSender.isNullOrBlank()) {
+                            ReplyContext(
+                                messageId = item.replyToId,
+                                senderName = item.replyToSender,
+                                snippet = item.replyToSnippet.orEmpty(),
+                            )
+                        } else null
+                        val keys = _identityKeys.value
+                        val sessionKey = resolveSessionKey(targetChat.thread, targetChat.peerPublicKey, keys)
+                        val res = repository.sendEncryptedText(
+                            chat = targetChat.thread,
+                            sender = sender,
+                            plaintext = item.plaintext,
+                            sessionKey = sessionKey,
+                            cryptoManager = cryptoManager,
+                            replyTo = replyCtx,
+                            forwarded = item.forwarded,
+                            senderPublicKey = keys.publicKeyBase64,
+                            clientMessageId = item.id,
+                        )
+                        if (res.isSuccess) {
+                            OfflineOutboxStore.remove(appContext, item.id)
+                            deliveredCount++
+                        } else {
+                            OfflineOutboxStore.markFailed(
+                                appContext,
+                                item.id,
+                                res.exceptionOrNull()?.localizedMessage ?: "Delivery failed",
+                            )
+                        }
+                    } finally {
+                        inFlightOutboxIds.remove(item.id)
+                    }
+                }
+                if (deliveredCount > 0) {
+                    _statusBanner.value = "Back online • Delivered $deliveredCount queued ${if (deliveredCount == 1) "message" else "messages"}"
+                }
             }
         }
     }
@@ -1535,12 +1704,37 @@ class ElziViewModel(
         // 3. Publish our initial mute/camera live status packet
         publishCallControlState(call)
 
+        // 3b. Adaptive call quality watchdog (detects stalled streams & auto-engages Data Saver bitrate)
+        lastRemoteCallPacketMs = 0L
+        callQualityMonitorJob?.cancel()
+        callQualityMonitorJob = viewModelScope.launch {
+            while (true) {
+                delay(2000L)
+                val lastRx = lastRemoteCallPacketMs
+                if (lastRx > 0L) {
+                    val gapMs = (System.currentTimeMillis() - lastRx).toInt()
+                    if (gapMs > 3500) {
+                        val cur = _callLiveState.value
+                        if (cur.networkQuality != "WEAK" || !cur.adaptiveDataSaver) {
+                            _callLiveState.value = cur.copy(
+                                networkQuality = "WEAK",
+                                packetIntervalMs = gapMs,
+                                adaptiveDataSaver = true,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 4. Subscribe to peer's E2EE audio, video, and state packets
         callMediaObserverJob?.cancel()
         callMediaObserverJob = viewModelScope.launch {
             repository.observeCallMedia(call.id, currentUserId).collect { packets ->
                 val remotePackets = packets.filter { it.senderUid != currentUserId }
                 if (remotePackets.isEmpty()) return@collect
+
+                var receivedMediaPacket = false
 
                 // Process new audio chunks in strict sequence order
                 val newAudio = remotePackets
@@ -1552,6 +1746,7 @@ class ElziViewModel(
                     if (decrypted != null) {
                         callAudioEngine.playRemoteEncodedAudio(decrypted)
                         _callLiveState.value = _callLiveState.value.copy(rxPackets = _callLiveState.value.rxPackets + 1)
+                        receivedMediaPacket = true
                     }
                 }
 
@@ -1570,6 +1765,28 @@ class ElziViewModel(
                         _callLiveState.value = _callLiveState.value.copy(
                             peerCameraOn = true,
                             rxPackets = _callLiveState.value.rxPackets + 1,
+                        )
+                        receivedMediaPacket = true
+                    }
+                }
+
+                if (receivedMediaPacket) {
+                    val now = System.currentTimeMillis()
+                    val prevRx = lastRemoteCallPacketMs
+                    lastRemoteCallPacketMs = now
+                    if (prevRx > 0L) {
+                        val deltaMs = (now - prevRx).coerceIn(50L, 10_000L).toInt()
+                        val cur = _callLiveState.value
+                        val smoothed = if (cur.packetIntervalMs == 0) deltaMs else ((cur.packetIntervalMs * 2 + deltaMs) / 3)
+                        val quality = when {
+                            smoothed <= 750 -> "HD"
+                            smoothed <= 1450 -> "GOOD"
+                            else -> "WEAK"
+                        }
+                        _callLiveState.value = cur.copy(
+                            networkQuality = quality,
+                            packetIntervalMs = smoothed,
+                            adaptiveDataSaver = quality == "WEAK",
                         )
                     }
                 }
@@ -1624,6 +1841,8 @@ class ElziViewModel(
         callTimerJob = null
         callRingTimeoutJob?.cancel()
         callRingTimeoutJob = null
+        callQualityMonitorJob?.cancel()
+        callQualityMonitorJob = null
         callAudioEngine.releaseAll()
         if (preserveCallId == null) {
             activeCallCoordinatedId = null
@@ -1639,6 +1858,7 @@ class ElziViewModel(
         rxVideoSeq = -1L
         rxStateSeq = -1L
         lastVideoTxMs = 0L
+        lastRemoteCallPacketMs = 0L
     }
 
     fun onCallMicPermissionGranted() {
@@ -1653,8 +1873,9 @@ class ElziViewModel(
         if (call.status != "connected" || call.callType != "video") return
         if (!_callLiveState.value.isCameraOn) return
         val now = System.currentTimeMillis()
-        // ~3.5 fps across 3 rolling Firestore slots keeps per-doc writes <= 1/sec
-        if (now - lastVideoTxMs < 290L) return
+        // Auto-throttle frame rate under weak network conditions so voice stays crystal-clear
+        val minIntervalMs = if (_callLiveState.value.adaptiveDataSaver) 560L else 290L
+        if (now - lastVideoTxMs < minIntervalMs) return
         lastVideoTxMs = now
 
         val sessionKey = activeCallSessionKey
@@ -1793,6 +2014,34 @@ class ElziViewModel(
                     )
                 }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to terminate call" }
+        }
+    }
+
+    fun adminForceEndAllLiveCalls() {
+        val liveCalls = adminAllCalls.value.filter { it.status == "ringing" || it.status == "connected" }
+        if (liveCalls.isEmpty()) {
+            _statusBanner.value = "No live calls active right now"
+            return
+        }
+        viewModelScope.launch {
+            var endedCount = 0
+            liveCalls.forEach { call ->
+                if (repository.adminForceEndCall(call.id, call.durationSec.toInt()).isSuccess) {
+                    endedCount++
+                }
+            }
+            if (endedCount > 0) {
+                _statusBanner.value = "Emergency stop: terminated $endedCount live ${if (endedCount == 1) "call" else "calls"}"
+                logAdminAudit(
+                    action = "FORCE_END_ALL_CALLS",
+                    category = "moderation",
+                    severity = "critical",
+                    targetLabel = "$endedCount live calls",
+                    summary = "Executed emergency bulk call termination from Mani\$oft Call Ops.",
+                )
+            } else {
+                _statusBanner.value = "Unable to terminate live calls"
+            }
         }
     }
 

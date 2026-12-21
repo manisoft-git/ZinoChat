@@ -37,9 +37,11 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -240,6 +242,7 @@ fun ManisoftSecretPanelDialog(
     onRemoveGroupMember: (ChatThread, String, String) -> Unit = { _, _, _ -> },
     onDissolveGroup: (ChatThread) -> Unit = {},
     onForceEndCall: (CallSession) -> Unit = {},
+    onForceEndAllLiveCalls: () -> Unit = {},
     onSendOfficialMessage: (DirectoryProfile, String) -> Unit,
     onBroadcastOfficialMessage: (List<DirectoryProfile>, String) -> Unit,
     onPostOfficialStatus: (String, Int) -> Unit,
@@ -564,6 +567,7 @@ fun ManisoftSecretPanelDialog(
                     calls = adminCalls,
                     isOwnerAdmin = isOwnerAdmin,
                     onForceEndCall = onForceEndCall,
+                    onForceEndAllLiveCalls = onForceEndAllLiveCalls,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -755,6 +759,189 @@ private fun ManisoftOverviewTab(
                             if (platformConfig.suspendedUids.isNotEmpty()) ManisoftBluePalette.AlertCrimson else ManisoftBluePalette.ElectricBlue,
                             Modifier.weight(1f),
                         )
+                    }
+                }
+            }
+        }
+
+        // Executive Risk & Incident Radar (Automated real-time anomaly alerts with 1-tap Inspect jump)
+        item {
+            data class RadarAlert(
+                val title: String,
+                val detail: String,
+                val severityColor: Color,
+                val targetTab: Int,
+            )
+            val alerts = buildList {
+                if (platformConfig.appKillSwitch) {
+                    add(
+                        RadarAlert(
+                            title = "Global Kill-Switch Active",
+                            detail = "All non-owner clients are currently stopped.",
+                            severityColor = ManisoftBluePalette.AlertCrimson,
+                            targetTab = 4,
+                        )
+                    )
+                }
+                if (platformConfig.maintenanceMode) {
+                    add(
+                        RadarAlert(
+                            title = "Maintenance Lockdown Engaged",
+                            detail = "Messaging & stories paused for regular accounts.",
+                            severityColor = ManisoftBluePalette.WarningAmber,
+                            targetTab = 4,
+                        )
+                    )
+                }
+                if (openReports > 0) {
+                    add(
+                        RadarAlert(
+                            title = "$openReports Open Safety ${if (openReports == 1) "Report" else "Reports"}",
+                            detail = "Pending moderation triage in the Reports queue.",
+                            severityColor = ManisoftBluePalette.AlertCrimson,
+                            targetTab = 2,
+                        )
+                    )
+                }
+                if (activeCallsCount > 0) {
+                    add(
+                        RadarAlert(
+                            title = "$activeCallsCount Live E2EE ${if (activeCallsCount == 1) "Call" else "Calls"} Active",
+                            detail = "Monitor or emergency-stop in Call Ops.",
+                            severityColor = ManisoftBluePalette.OnlineGreen,
+                            targetTab = 8,
+                        )
+                    )
+                }
+                if (platformConfig.suspendedUids.isNotEmpty()) {
+                    add(
+                        RadarAlert(
+                            title = "${platformConfig.suspendedUids.size} Frozen ${if (platformConfig.suspendedUids.size == 1) "Account" else "Accounts"}",
+                            detail = "Blocked from messaging, stories, and calls.",
+                            severityColor = ManisoftBluePalette.WarningAmber,
+                            targetTab = 1,
+                        )
+                    )
+                }
+                if (lockedGroups > 0) {
+                    add(
+                        RadarAlert(
+                            title = "$lockedGroups Admin-Locked ${if (lockedGroups == 1) "Group" else "Groups"}",
+                            detail = "Announcement-only posting enabled.",
+                            severityColor = ManisoftBluePalette.SkyCyan,
+                            targetTab = 7,
+                        )
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = ManisoftBluePalette.CardNavy,
+                border = BorderStroke(
+                    1.dp,
+                    if (alerts.any { it.severityColor == ManisoftBluePalette.AlertCrimson }) {
+                        ManisoftBluePalette.AlertCrimson.copy(alpha = 0.65f)
+                    } else {
+                        ManisoftBluePalette.BorderBlue
+                    },
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_incident_radar_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (alerts.isEmpty()) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+                                contentDescription = null,
+                                tint = if (alerts.isEmpty()) ManisoftBluePalette.OnlineGreen else ManisoftBluePalette.WarningAmber,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "Executive Risk & Incident Radar",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ManisoftBluePalette.TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (alerts.isEmpty()) ManisoftBluePalette.OnlineGreen.copy(alpha = 0.18f)
+                            else ManisoftBluePalette.AlertCrimson.copy(alpha = 0.18f),
+                        ) {
+                            Text(
+                                text = if (alerts.isEmpty()) "ALL CLEAR" else "${alerts.size} ACTIVE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (alerts.isEmpty()) ManisoftBluePalette.OnlineGreen else ManisoftBluePalette.AlertCrimson,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+
+                    if (alerts.isEmpty()) {
+                        Text(
+                            text = "Zero open reports, zero frozen accounts, and all E2EE messaging & call subsystems are operating nominally.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                    } else {
+                        alerts.forEach { alert ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = ManisoftBluePalette.ElevatedNavy,
+                                border = BorderStroke(1.dp, alert.severityColor.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(alert.severityColor)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = alert.title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = ManisoftBluePalette.TextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = alert.detail,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ManisoftBluePalette.TextSecondary,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { onJumpToTab(alert.targetTab) },
+                                        modifier = Modifier.testTag("radar_inspect_tab_${alert.targetTab}"),
+                                    ) {
+                                        Text(
+                                            text = "Inspect",
+                                            color = ManisoftBluePalette.SkyCyan,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

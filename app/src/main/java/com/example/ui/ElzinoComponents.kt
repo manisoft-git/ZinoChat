@@ -201,8 +201,16 @@ fun ManisoftBadge(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun OfflineStatusBanner(modifier: Modifier = Modifier) {
+fun OfflineStatusBanner(
+    queuedOutboxCount: Int = 0,
+    modifier: Modifier = Modifier,
+) {
     val elziColors = LocalElziColors.current
+    val bannerLabel = if (queuedOutboxCount > 0) {
+        "Offline • $queuedOutboxCount queued ${if (queuedOutboxCount == 1) "message" else "messages"} (auto-sends on reconnect)"
+    } else {
+        stringResource(R.string.offline_banner_text)
+    }
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = elziColors.offlineAmber.copy(alpha = 0.16f),
@@ -220,9 +228,10 @@ fun OfflineStatusBanner(modifier: Modifier = Modifier) {
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = stringResource(R.string.offline_banner_text),
+                text = bannerLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = elziColors.offlineAmber,
+                fontWeight = if (queuedOutboxCount > 0) FontWeight.SemiBold else FontWeight.Normal,
             )
         }
     }

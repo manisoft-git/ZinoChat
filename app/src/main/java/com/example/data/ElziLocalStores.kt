@@ -987,6 +987,132 @@ object AppPersonalizationStore {
     }
 }
 
+data class QueuedOutboxMessage(
+    val id: String,
+    val ownerUid: String,
+    val chatId: String,
+    val plaintext: String,
+    val replyToId: String? = null,
+    val replyToSender: String? = null,
+    val replyToSnippet: String? = null,
+    val forwarded: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val failed: Boolean = false,
+    val errorMessage: String? = null,
+)
+
+/**
+ * Durable on-device Offline Outbox Queue so messages composed offline or during transient drops
+ * survive app restarts, remain visible inline with Retry/Discard controls, and auto-flush FIFO
+ * the instant network connectivity returns.
+ */
+object OfflineOutboxStore {
+    private const val PREFS_NAME = "elzi_offline_outbox_queue"
+    private const val KEY_JSON = "outbox_json"
+
+    private val _items = MutableStateFlow<List<QueuedOutboxMessage>>(emptyList())
+    val items: StateFlow<List<QueuedOutboxMessage>> = _items.asStateFlow()
+
+    fun init(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_JSON, null)
+        if (raw.isNullOrBlank()) {
+            _items.value = emptyList()
+            return
+        }
+        val loaded = mutableListOf<QueuedOutboxMessage>()
+        runCatching {
+            val arr = org.json.JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val id = obj.optString("id")
+                val ownerUid = obj.optString("ownerUid")
+                val chatId = obj.optString("chatId")
+                val text = obj.optString("plaintext")
+                if (id.isNotBlank() && ownerUid.isNotBlank() && chatId.isNotBlank() && text.isNotBlank()) {
+                    loaded.add(
+                        QueuedOutboxMessage(
+                            id = id,
+                            ownerUid = ownerUid,
+                            chatId = chatId,
+                            plaintext = text,
+                            replyToId = obj.optString("replyToId").takeIf { it.isNotBlank() },
+                            replyToSender = obj.optString("replyToSender").takeIf { it.isNotBlank() },
+                            replyToSnippet = obj.optString("replyToSnippet").takeIf { it.isNotBlank() },
+                            forwarded = obj.optBoolean("forwarded", false),
+                            createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
+                            failed = obj.optBoolean("failed", false),
+                            errorMessage = obj.optString("errorMessage").takeIf { it.isNotBlank() },
+                        )
+                    )
+                }
+            }
+        }
+        _items.value = loaded.sortedBy { it.createdAtMs }
+    }
+
+    fun enqueue(context: Context?, item: QueuedOutboxMessage) {
+        val next = (_items.value.filterNot { it.id == item.id } + item)
+            .sortedBy { it.createdAtMs }
+            .takeLast(80)
+        persist(context, next)
+    }
+
+    fun markFailed(context: Context?, messageId: String, errorMessage: String?) {
+        val next = _items.value.map { item ->
+            if (item.id == messageId) {
+                item.copy(failed = true, errorMessage = errorMessage?.take(140) ?: "Could not deliver")
+            } else item
+        }
+        persist(context, next)
+    }
+
+    fun markRetrying(context: Context?, messageId: String) {
+        val next = _items.value.map { item ->
+            if (item.id == messageId) item.copy(failed = false, errorMessage = null) else item
+        }
+        persist(context, next)
+    }
+
+    fun remove(context: Context?, messageId: String) {
+        val next = _items.value.filterNot { it.id == messageId }
+        persist(context, next)
+    }
+
+    fun forOwner(ownerUid: String): List<QueuedOutboxMessage> =
+        _items.value.filter { it.ownerUid == ownerUid }
+
+    fun clearAll(context: Context?) {
+        persist(context, emptyList())
+    }
+
+    private fun persist(context: Context?, list: List<QueuedOutboxMessage>) {
+        if (context != null) {
+            runCatching {
+                val arr = org.json.JSONArray()
+                list.forEach { item ->
+                    val obj = org.json.JSONObject()
+                    obj.put("id", item.id)
+                    obj.put("ownerUid", item.ownerUid)
+                    obj.put("chatId", item.chatId)
+                    obj.put("plaintext", item.plaintext)
+                    if (!item.replyToId.isNullOrBlank()) obj.put("replyToId", item.replyToId)
+                    if (!item.replyToSender.isNullOrBlank()) obj.put("replyToSender", item.replyToSender)
+                    if (!item.replyToSnippet.isNullOrBlank()) obj.put("replyToSnippet", item.replyToSnippet)
+                    obj.put("forwarded", item.forwarded)
+                    obj.put("createdAtMs", item.createdAtMs)
+                    obj.put("failed", item.failed)
+                    if (!item.errorMessage.isNullOrBlank()) obj.put("errorMessage", item.errorMessage)
+                    arr.put(obj)
+                }
+                val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                sp.edit().putString(KEY_JSON, arr.toString()).apply()
+            }
+        }
+        _items.value = list
+    }
+}
+
 
 
 

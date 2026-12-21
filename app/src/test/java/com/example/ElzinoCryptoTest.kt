@@ -1022,6 +1022,130 @@ class ElziCryptoTest {
         assertTrue(defaults.allowVideoCalls)
         assertEquals(0L, defaults.maxCallMinutes)
     }
+
+    @Test
+    fun `offline outbox store persists queued messages across restarts and tracks failed retry lifecycle`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.data.OfflineOutboxStore.clearAll(context)
+
+        val m1 = com.example.data.QueuedOutboxMessage(
+            id = "msg_outbox_1",
+            ownerUid = "user_alpha",
+            chatId = "dm_alpha_beta",
+            plaintext = "Sent while in airplane mode",
+            replyToId = "orig_99",
+            replyToSender = "Beta",
+            replyToSnippet = "Where are you?",
+            forwarded = false,
+            createdAtMs = 1_700_000_001_000L,
+        )
+        val m2 = com.example.data.QueuedOutboxMessage(
+            id = "msg_outbox_2",
+            ownerUid = "user_other",
+            chatId = "dm_other_beta",
+            plaintext = "Other user message",
+            createdAtMs = 1_700_000_002_000L,
+        )
+
+        com.example.data.OfflineOutboxStore.enqueue(context, m1)
+        com.example.data.OfflineOutboxStore.enqueue(context, m2)
+        assertEquals(1, com.example.data.OfflineOutboxStore.forOwner("user_alpha").size)
+
+        // Mark failed & verify persisted across cold restart (init)
+        com.example.data.OfflineOutboxStore.markFailed(context, "msg_outbox_1", "Socket timeout")
+        com.example.data.OfflineOutboxStore.init(context)
+        val reloaded = com.example.data.OfflineOutboxStore.forOwner("user_alpha").single()
+        assertTrue(reloaded.failed)
+        assertEquals("Socket timeout", reloaded.errorMessage)
+        assertEquals("orig_99", reloaded.replyToId)
+        assertEquals("Sent while in airplane mode", reloaded.plaintext)
+
+        // Retry resets failure state
+        com.example.data.OfflineOutboxStore.markRetrying(context, "msg_outbox_1")
+        assertFalse(com.example.data.OfflineOutboxStore.forOwner("user_alpha").single().failed)
+
+        // Removal clears delivered message without touching other owners
+        com.example.data.OfflineOutboxStore.remove(context, "msg_outbox_1")
+        assertTrue(com.example.data.OfflineOutboxStore.forOwner("user_alpha").isEmpty())
+        assertEquals(1, com.example.data.OfflineOutboxStore.forOwner("user_other").size)
+
+        com.example.data.OfflineOutboxStore.clearAll(context)
+    }
+
+    @Test
+    fun `adaptive call quality state and failed message equality work cleanly and identity keys survive cold start`() {
+        val live = com.example.data.CallLiveState()
+        assertEquals("HD", live.networkQuality)
+        assertEquals(0, live.packetIntervalMs)
+        assertFalse(live.adaptiveDataSaver)
+
+        val degraded = live.copy(networkQuality = "WEAK", packetIntervalMs = 2100, adaptiveDataSaver = true)
+        assertTrue(degraded.adaptiveDataSaver)
+        assertEquals("WEAK", degraded.networkQuality)
+
+        val base = DecryptedMessage(
+            id = "m1",
+            chatId = "c1",
+            senderUid = "u1",
+            senderName = "Alice",
+            messageType = "text",
+            plaintext = "Hi",
+            decryptedMediaBytes = null,
+            mediaWidth = 0,
+            mediaHeight = 0,
+            mediaMimeType = "",
+            mediaFileName = "",
+            mediaDurationSec = 0,
+            replyToSender = null,
+            replyToSnippet = null,
+            reactions = emptyMap(),
+            edited = false,
+            forwarded = false,
+            readBy = listOf("u1"),
+            deleted = false,
+            pendingSync = true,
+            encryptedVerified = true,
+            createdAtMs = 1000L,
+            sendFailed = false,
+            sendError = null,
+        )
+        val failedCopy = base.copy(pendingSync = false, sendFailed = true, sendError = "Offline")
+        assertNotEquals(base, failedCopy)
+        assertTrue(failedCopy.sendFailed)
+
+        // Verify hardened ElziCryptoManager identity key generation & reload never throws
+        val manager = newManager()
+        val firstBundle = manager.getOrCreateIdentityKeys("uid_crash_regression_test")
+        val secondBundle = manager.getOrCreateIdentityKeys("uid_crash_regression_test")
+        assertEquals(firstBundle.publicKeyBase64, secondBundle.publicKeyBase64)
+        assertEquals(firstBundle.fingerprint, secondBundle.fingerprint)
+    }
+
+    @Test
+    fun `viewModel init block is strictly ordered after all StateFlow declarations to prevent startup NPE`() {
+        // Static structural guard ensuring Kotlin constructor order never regresses to the sign-in crash
+        val vmFile = java.io.File("src/main/java/com/example/viewmodel/ElzinoViewModel.kt")
+        assertTrue("ElzinoViewModel.kt should exist at ${vmFile.absolutePath}", vmFile.exists())
+        val source = vmFile.readText()
+        val initIdx = source.indexOf("\n    init {")
+        assertTrue("ElziViewModel must contain an init block", initIdx > 0)
+        listOf(
+            "val isOnline: StateFlow",
+            "val userAccount: StateFlow",
+            "val userReports: StateFlow",
+            "val activeCallSession: StateFlow",
+            "val chatsState: StateFlow",
+            "val activeMessagesState: StateFlow",
+            "val queuedOutboxCount: StateFlow",
+        ).forEach { decl ->
+            val declIdx = source.indexOf(decl)
+            assertTrue("Missing $decl in ElzinoViewModel.kt", declIdx > 0)
+            assertTrue(
+                "CRITICAL: '$decl' must be declared BEFORE init { } (found at $declIdx vs init at $initIdx)",
+                declIdx < initIdx,
+            )
+        }
+    }
 }
 
 
