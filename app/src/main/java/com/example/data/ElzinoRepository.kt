@@ -17,6 +17,9 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
@@ -217,9 +220,9 @@ class ElziRepository(
                 .whereEqualTo("discoverable", true)
                 .snapshots()
                 .map { snap ->
-                    val cutoff = System.currentTimeMillis() - 86_400_000L
+                    val now = System.currentTimeMillis()
                     snap.toObjects(StatusUpdate::class.java, ServerTimestampBehavior.ESTIMATE)
-                        .filter { it.createdAtMs >= cutoff }
+                        .filter { it.expiresAtMs >= now }
                         .sortedByDescending { it.createdAtMs }
                 }
                 .logFirestoreErrors(uid, OperationType.LIST, path)
@@ -362,6 +365,7 @@ class ElziRepository(
                 val payload = mapOf(
                     "userId" to uid,
                     "email" to email,
+                    "privacyPromptDone" to false,
                     "secretPin" to DEFAULT_SECRET_PIN,
                     "stealthMode" to false,
                     "dataSaverEnabled" to false,
@@ -1032,6 +1036,153 @@ class ElziRepository(
         }
     }
 
+    suspend fun sendEncryptedVideo(
+        chat: ChatThread,
+        sender: DirectoryProfile,
+        video: PreparedVideoMessage,
+        caption: String,
+        sessionKey: SecretKey,
+        cryptoManager: ElziCryptoManager,
+        replyTo: ReplyContext? = null,
+        senderPublicKey: String = sender.publicKey,
+    ): Result<Unit> {
+        var path = "chats/${chat.id}/messages"
+        return try {
+            val uid = requireUserId()
+            require(video.rawChunks.isNotEmpty() && video.rawChunks.size <= MAX_VIDEO_CHUNKS) {
+                "Video exceeds maximum chunk count."
+            }
+            val cleanCaption = caption.trim().take(400)
+            val encryptedCaption = cryptoManager.encryptText(cleanCaption, sessionKey)
+            val encryptedThumb = if (video.thumbnailBytes.isNotEmpty()) {
+                cryptoManager.encryptBytes(video.thumbnailBytes, sessionKey).also {
+                    require(it.ciphertextBase64.length <= 650_000) { "Video thumbnail is too large." }
+                }
+            } else null
+
+            val encryptedChunks = video.rawChunks.mapIndexed { idx, rawSlice ->
+                val enc = cryptoManager.encryptBytes(rawSlice, sessionKey)
+                require(enc.ciphertextBase64.length <= 650_000) {
+                    "Encrypted video chunk $idx exceeds limit."
+                }
+                idx to enc
+            }
+
+            val durationSec = video.durationSec.coerceIn(1L, 60L)
+            val previewLabel = if (cleanCaption.isNotEmpty()) {
+                "Video (${durationSec}s): $cleanCaption"
+            } else {
+                "Video (${durationSec}s)"
+            }
+            val encryptedPreview = cryptoManager.encryptText(previewLabel, sessionKey)
+            val replyEncrypted = replyTo?.let { cryptoManager.encryptText(it.snippet.take(160), sessionKey) }
+
+            val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            path = "chats/${chat.id}/messages/$msgId"
+            val msgDocRef = db.collection("chats").document(chat.id)
+                .collection("messages").document(msgId)
+
+            val payload = mapOf(
+                "chatId" to chat.id,
+                "senderUid" to uid,
+                "senderName" to sender.displayName.take(60).ifBlank { "Elzi User" },
+                "participantUids" to chat.participantUids,
+                "messageType" to "video",
+                "ciphertext" to encryptedCaption.ciphertextBase64,
+                "iv" to encryptedCaption.ivBase64,
+                "mediaCiphertext" to encryptedThumb?.ciphertextBase64,
+                "mediaIv" to encryptedThumb?.ivBase64,
+                "mediaWidth" to video.width.coerceIn(1, 4096).toLong(),
+                "mediaHeight" to video.height.coerceIn(1, 4096).toLong(),
+                "mediaMimeType" to video.mimeType.take(120).ifBlank { "video/mp4" },
+                "mediaFileName" to "elzi_video_${durationSec}s.mp4",
+                "mediaDurationSec" to durationSec,
+                "mediaChunkCount" to encryptedChunks.size.toLong(),
+                "mediaSizeBytes" to video.totalSizeBytes.coerceIn(1L, 12_000_000L),
+                "replyToId" to replyTo?.messageId?.take(128),
+                "replyToSender" to replyTo?.senderName?.take(60),
+                "replyToCiphertext" to replyEncrypted?.ciphertextBase64,
+                "replyToIv" to replyEncrypted?.ivBase64,
+                "edited" to false,
+                "forwarded" to false,
+                "senderPublicKey" to senderPublicKey.ifBlank { sender.publicKey },
+                "readBy" to listOf(uid),
+                "deleted" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null }
+
+            msgDocRef.set(payload).await()
+
+            try {
+                // Upload AES-256-GCM encrypted video chunks in batches of 5 to stay comfortably under Firestore limits
+                for (group in encryptedChunks.chunked(5)) {
+                    val batch = db.batch()
+                    for ((idx, encChunk) in group) {
+                        val chunkId = "c_${idx.toString().padStart(2, '0')}"
+                        path = "chats/${chat.id}/messages/$msgId/chunks/$chunkId"
+                        val chunkRef = msgDocRef.collection("chunks").document(chunkId)
+                        batch.set(
+                            chunkRef,
+                            mapOf(
+                                "chatId" to chat.id,
+                                "messageId" to msgId,
+                                "senderUid" to uid,
+                                "participantUids" to chat.participantUids,
+                                "chunkIndex" to idx.toLong(),
+                                "ciphertext" to encChunk.ciphertextBase64,
+                                "iv" to encChunk.ivBase64,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                }
+            } catch (chunkErr: Exception) {
+                runCatching { recallMessage(chat.id, msgId) }
+                throw chunkErr
+            }
+
+            updateChatPreview(chat.id, encryptedPreview.ciphertextBase64, encryptedPreview.ivBase64, "video", uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loadEncryptedVideoChunks(
+        chatId: String,
+        messageId: String,
+    ): Result<List<EncryptedVideoChunk>> {
+        val path = "chats/$chatId/messages/$messageId/chunks"
+        return try {
+            requireUserId()
+            val snapshot = db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .collection("chunks")
+                .get()
+                .await()
+            val chunks = snapshot.documents
+                .mapNotNull { doc ->
+                    doc.toObject(EncryptedVideoChunk::class.java)?.copy(id = doc.id)
+                }
+                .sortedBy { it.chunkIndex }
+            if (chunks.isEmpty()) {
+                Result.failure(IllegalStateException("Encrypted video chunks are unavailable"))
+            } else {
+                Result.success(chunks)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
     private suspend fun updateChatPreview(
         chatId: String,
         ciphertext: String,
@@ -1188,18 +1339,27 @@ class ElziRepository(
         val path = "chats/$chatId/messages/$messageId"
         return try {
             requireUserId()
-            db.collection("chats").document(chatId)
+            val msgRef = db.collection("chats").document(chatId)
                 .collection("messages").document(messageId)
-                .update(
-                    mapOf(
-                        "deleted" to true,
-                        "ciphertext" to "recalled",
-                        "iv" to "recalled_iv_0000",
-                        "mediaCiphertext" to null,
-                        "mediaIv" to null,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
+            // Purge any E2EE video chunk subdocuments before recalling the parent message
+            runCatching {
+                val chunkDocs = msgRef.collection("chunks").get().await().documents
+                for (group in chunkDocs.chunked(20)) {
+                    val batch = db.batch()
+                    group.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+            msgRef.update(
+                mapOf(
+                    "deleted" to true,
+                    "ciphertext" to "recalled",
+                    "iv" to "recalled_iv_0000",
+                    "mediaCiphertext" to null,
+                    "mediaIv" to null,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1312,6 +1472,53 @@ class ElziRepository(
         }
     }
 
+    suspend fun toggleBlockUser(targetUid: String, currentlyBlocked: Boolean): Result<Boolean> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val cleanTarget = targetUid.trim()
+        if (cleanTarget.isBlank() || cleanTarget == uid) {
+            return Result.failure(IllegalArgumentException("Invalid user to block"))
+        }
+        val path = "users/$uid"
+        return try {
+            val op = if (currentlyBlocked) {
+                FieldValue.arrayRemove(cleanTarget)
+            } else {
+                FieldValue.arrayUnion(cleanTarget)
+            }
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "blockedUids" to op,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(!currentlyBlocked)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setSilenceUnknownCallers(enabled: Boolean): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "users/$uid"
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "silenceUnknownCallers" to enabled,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun starMessage(
         messageId: String,
         chatId: String,
@@ -1323,7 +1530,7 @@ class ElziRepository(
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         val path = "users/$uid/starred/$messageId"
         return try {
-            val safeType = if (messageType in listOf("text", "image", "audio", "file")) messageType else "text"
+            val safeType = if (messageType in listOf("text", "image", "audio", "file", "video")) messageType else "text"
             db.collection("users").document(uid)
                 .collection("starred").document(messageId)
                 .set(
@@ -1362,18 +1569,24 @@ class ElziRepository(
         }
     }
 
-    // --- 24-HOUR STATUS / STORIES ---
+    // --- STATUS / STORIES (6H / 24H / 48H + REACTIONS) ---
 
     suspend fun postTextStatus(
         author: DirectoryProfile,
         text: String,
         bgColorIndex: Int,
+        durationHours: Long = 24L,
+        fontStyle: String = "classic",
+        audience: String = "public",
     ): Result<Unit> {
         var path = "statuses"
         return try {
             val uid = requireUserId()
             val clean = text.trim().take(400)
             require(clean.isNotEmpty()) { "Status text cannot be empty" }
+            val safeDuration = if (durationHours in listOf(6L, 24L, 48L)) durationHours else 24L
+            val safeFont = if (fontStyle in listOf("classic", "bold", "mono", "serif")) fontStyle else "classic"
+            val safeAudience = if (audience == "contacts") "contacts" else "public"
             val statusId = "st_${UUID.randomUUID().toString().replace("-", "").take(14)}"
             path = "statuses/$statusId"
             db.collection("statuses").document(statusId).set(
@@ -1386,6 +1599,10 @@ class ElziRepository(
                     "bgColorIndex" to bgColorIndex.coerceIn(0, 7).toLong(),
                     "discoverable" to true,
                     "viewerUids" to emptyList<String>(),
+                    "reactions" to emptyMap<String, String>(),
+                    "durationHours" to safeDuration,
+                    "fontStyle" to safeFont,
+                    "audience" to safeAudience,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
@@ -1403,12 +1620,16 @@ class ElziRepository(
         author: DirectoryProfile,
         media: PreparedMedia,
         caption: String,
+        durationHours: Long = 24L,
+        audience: String = "public",
     ): Result<Unit> {
         var path = "statuses"
         return try {
             val uid = requireUserId()
             val imgB64 = Base64.encodeToString(media.jpegBytes, Base64.NO_WRAP)
             require(imgB64.length <= 650_000) { "Photo is too large for Status." }
+            val safeDuration = if (durationHours in listOf(6L, 24L, 48L)) durationHours else 24L
+            val safeAudience = if (audience == "contacts") "contacts" else "public"
             val statusId = "st_${UUID.randomUUID().toString().replace("-", "").take(14)}"
             path = "statuses/$statusId"
             db.collection("statuses").document(statusId).set(
@@ -1422,6 +1643,9 @@ class ElziRepository(
                     "imageBase64" to imgB64,
                     "discoverable" to true,
                     "viewerUids" to emptyList<String>(),
+                    "reactions" to emptyMap<String, String>(),
+                    "durationHours" to safeDuration,
+                    "audience" to safeAudience,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
@@ -1431,6 +1655,114 @@ class ElziRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun postVideoStatus(
+        author: DirectoryProfile,
+        video: PreparedVideoStory,
+        caption: String,
+        durationHours: Long = 24L,
+        audience: String = "public",
+    ): Result<Unit> {
+        var path = "statuses"
+        return try {
+            val uid = requireUserId()
+            require(video.chunksBase64.isNotEmpty() && video.chunksBase64.size <= MAX_VIDEO_CHUNKS) {
+                "Video exceeds maximum allowed chunks."
+            }
+            require(video.thumbnailBase64.length <= 650_000) { "Video thumbnail is too large." }
+            val safeDuration = if (durationHours in listOf(6L, 24L, 48L)) durationHours else 24L
+            val safeAudience = if (audience == "contacts") "contacts" else "public"
+            val statusId = "st_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            path = "statuses/$statusId"
+
+            val statusDocRef = db.collection("statuses").document(statusId)
+            statusDocRef.set(
+                mapOf(
+                    "userId" to uid,
+                    "authorName" to author.displayName.take(60).ifBlank { "Elzi User" },
+                    "authorColor" to author.avatarColor.coerceIn(0L, 7L),
+                    "statusType" to "video",
+                    "text" to caption.trim().take(400),
+                    "bgColorIndex" to 0L,
+                    "imageBase64" to video.thumbnailBase64,
+                    "videoDurationSec" to video.durationSec.coerceIn(1L, 60L),
+                    "videoChunkCount" to video.chunksBase64.size.toLong(),
+                    "videoMimeType" to video.mimeType.take(40).ifBlank { "video/mp4" },
+                    "videoSizeBytes" to video.totalSizeBytes.coerceIn(1L, 12_000_000L),
+                    "discoverable" to true,
+                    "viewerUids" to emptyList<String>(),
+                    "reactions" to emptyMap<String, String>(),
+                    "durationHours" to safeDuration,
+                    "audience" to safeAudience,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+
+            try {
+                // Upload chunks in small batches (5 chunks per batch ~ 3.2 MB max) to stay well within Firestore limits
+                val indexedChunks = video.chunksBase64.mapIndexed { idx, b64 -> idx to b64 }
+                for (group in indexedChunks.chunked(5)) {
+                    val batch = db.batch()
+                    for ((idx, b64) in group) {
+                        val chunkId = "c_${idx.toString().padStart(2, '0')}"
+                        path = "statuses/$statusId/chunks/$chunkId"
+                        val chunkRef = statusDocRef.collection("chunks").document(chunkId)
+                        batch.set(
+                            chunkRef,
+                            mapOf(
+                                "chunkIndex" to idx.toLong(),
+                                "dataBase64" to b64,
+                                "ownerUid" to uid,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                }
+            } catch (chunkErr: Exception) {
+                runCatching { deleteStatus(statusId) }
+                throw chunkErr
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loadStatusVideoBytes(statusId: String): Result<ByteArray> {
+        val path = "statuses/$statusId/chunks"
+        return try {
+            requireUserId()
+            val snapshot = db.collection("statuses")
+                .document(statusId)
+                .collection("chunks")
+                .get()
+                .await()
+            val orderedChunks = snapshot.documents
+                .mapNotNull { it.toObject(StatusVideoChunk::class.java) }
+                .sortedBy { it.chunkIndex }
+                .map { it.dataBase64 }
+            if (orderedChunks.isEmpty()) {
+                return Result.failure(IllegalStateException("Video data is no longer available"))
+            }
+            val bytes = reassembleBase64Chunks(orderedChunks)
+            if (bytes.isEmpty()) {
+                Result.failure(IllegalStateException("Decoded video payload is empty"))
+            } else {
+                Result.success(bytes)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
             Result.failure(e)
         }
     }
@@ -1454,11 +1786,54 @@ class ElziRepository(
         }
     }
 
+    suspend fun toggleStatusReaction(
+        statusId: String,
+        emoji: String,
+        currentReactions: Map<String, String>?,
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "statuses/$statusId"
+        return try {
+            val cleanEmoji = emoji.trim().take(12)
+            require(cleanEmoji.isNotEmpty()) { "Emoji cannot be empty" }
+            val nextMap = currentReactions.orEmpty().toMutableMap()
+            if (nextMap[uid] == cleanEmoji) {
+                nextMap.remove(uid)
+            } else {
+                nextMap[uid] = cleanEmoji
+            }
+            db.collection("statuses").document(statusId).update(
+                mapOf(
+                    "reactions" to nextMap,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteStatus(statusId: String): Result<Unit> {
         val path = "statuses/$statusId"
         return try {
             requireUserId()
-            db.collection("statuses").document(statusId).delete().await()
+            val statusRef = db.collection("statuses").document(statusId)
+            // Clean up any chunked video segments first before removing the parent story
+            runCatching {
+                val chunkDocs = statusRef.collection("chunks").get().await().documents
+                if (chunkDocs.isNotEmpty()) {
+                    for (group in chunkDocs.chunked(20)) {
+                        val batch = db.batch()
+                        group.forEach { batch.delete(it.reference) }
+                        batch.commit().await()
+                    }
+                }
+            }
+            statusRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1620,6 +1995,7 @@ class ElziRepository(
         statusBio: String,
         avatarColor: Int,
         discoverable: Boolean,
+        existingProfile: DirectoryProfile? = null,
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         val path = "directory/$uid"
@@ -1627,12 +2003,143 @@ class ElziRepository(
             val cleanName = displayName.trim().take(60)
             require(cleanName.isNotEmpty()) { "Name cannot be empty" }
             val cleanHandle = sanitizeHandle(handle.ifBlank { cleanName })
+            val cleanBio = statusBio.trim().take(140)
+            val safeColor = avatarColor.coerceIn(0, 7).toLong()
             db.collection("directory").document(uid).update(
                 mapOf(
                     "displayName" to cleanName,
                     "handle" to cleanHandle,
-                    "statusBio" to statusBio.trim().take(140),
-                    "avatarColor" to avatarColor.coerceIn(0, 7).toLong(),
+                    "statusBio" to cleanBio,
+                    "avatarColor" to safeColor,
+                    "discoverable" to discoverable,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+
+            // Keep privacy-preserving phone lookup entries synchronized if linked
+            val linkedHashes = listOfNotNull(existingProfile?.phoneHash, existingProfile?.phoneShortHash)
+                .filter { it.isNotBlank() }
+                .distinct()
+            if (linkedHashes.isNotEmpty() && existingProfile != null && existingProfile.publicKey.isNotBlank()) {
+                val entryPayload = mapOf(
+                    "userId" to uid,
+                    "displayName" to cleanName,
+                    "handle" to cleanHandle,
+                    "statusBio" to cleanBio,
+                    "avatarColor" to safeColor,
+                    "publicKey" to existingProfile.publicKey,
+                    "keyFingerprint" to existingProfile.keyFingerprint,
+                    "discoverable" to discoverable,
+                    "online" to existingProfile.online,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                linkedHashes.forEach { hash ->
+                    runCatching {
+                        db.collection("phone_directory").document(hash).set(entryPayload).await()
+                    }
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Saves the user's private phone number in /users/{uid}, updates Public/Private discoverability
+     * on /directory/{uid} with zero-PII salted SHA-256 phone hashes, and maintains exact-hash
+     * lookup docs in /phone_directory/{hash} so contacts who have their number can find them
+     * even when their account is set to Private.
+     */
+    suspend fun savePhoneAndPrivacy(
+        rawPhoneNumber: String?,
+        discoverable: Boolean,
+        ownProfile: DirectoryProfile,
+    ): Result<String?> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        var path = "users/$uid"
+        return try {
+            val normalized = rawPhoneNumber?.let { PhoneContactsManager.normalizePhoneNumber(it) }?.ifBlank { null }
+            val newFullHash = normalized?.let { PhoneContactsManager.computeFullPhoneHash(it) }
+            val newShortHash = normalized?.let { PhoneContactsManager.computeShortPhoneHash(it) }
+            val oldHashes = listOfNotNull(ownProfile.phoneHash, ownProfile.phoneShortHash)
+                .filter { it.isNotBlank() }
+                .distinct()
+            val newHashes = listOfNotNull(newFullHash, newShortHash)
+                .filter { it.isNotBlank() }
+                .distinct()
+
+            // 1. Update private owner-only /users/{uid}
+            val userUpdates = mutableMapOf<String, Any?>(
+                "phoneNumber" to normalized,
+                "privacyPromptDone" to true,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            db.collection("users").document(uid).update(userUpdates).await()
+
+            // 2. Update /directory/{uid} with discoverability + SHA-256 hashes (ZERO raw phone PII!)
+            path = "directory/$uid"
+            db.collection("directory").document(uid).update(
+                mapOf(
+                    "discoverable" to discoverable,
+                    "phoneHash" to newFullHash,
+                    "phoneShortHash" to newShortHash,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+
+            // 3. Remove obsolete phone_directory hash entries if number changed/cleared
+            oldHashes.filter { it !in newHashes }.forEach { staleHash ->
+                runCatching {
+                    db.collection("phone_directory").document(staleHash).delete().await()
+                }
+            }
+
+            // 4. Write exact-hash lookup docs so friends with this phone number can discover the user
+            if (newHashes.isNotEmpty() && ownProfile.publicKey.isNotBlank()) {
+                val entryPayload = mapOf(
+                    "userId" to uid,
+                    "displayName" to ownProfile.displayName.ifBlank { "Elzi User" }.take(60),
+                    "handle" to ownProfile.handle.ifBlank { "elzi_user" }.take(32),
+                    "statusBio" to ownProfile.statusBio.take(140),
+                    "avatarColor" to ownProfile.avatarColor.coerceIn(0L, 7L),
+                    "publicKey" to ownProfile.publicKey,
+                    "keyFingerprint" to ownProfile.keyFingerprint.ifBlank { "ELZI" }.take(80),
+                    "discoverable" to discoverable,
+                    "online" to ownProfile.online,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                newHashes.forEach { hash ->
+                    path = "phone_directory/$hash"
+                    db.collection("phone_directory").document(hash).set(entryPayload).await()
+                }
+            }
+
+            Result.success(normalized)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markPrivacyPromptDone(discoverable: Boolean): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        var path = "users/$uid"
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "privacyPromptDone" to true,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            path = "directory/$uid"
+            db.collection("directory").document(uid).update(
+                mapOf(
                     "discoverable" to discoverable,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
@@ -1643,6 +2150,42 @@ class ElziRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Performs zero-enumeration exact-document GET lookups against /phone_directory/{hash}.
+     * Regular users can never LIST /phone_directory; they can only resolve contacts whose
+     * exact phone number they already possess on their device.
+     */
+    suspend fun lookupPhoneHashes(hashes: List<String>): Map<String, DirectoryProfile> {
+        if (hashes.isEmpty()) return emptyMap()
+        requireUserId()
+        val distinctHashes = hashes.filter { it.length == 64 }.distinct().take(160)
+        if (distinctHashes.isEmpty()) return emptyMap()
+
+        return coroutineScope {
+            val resolved = LinkedHashMap<String, DirectoryProfile>()
+            distinctHashes.chunked(24).forEach { batch ->
+                val batchResults = batch.map { hash ->
+                    async {
+                        runCatching {
+                            val snap = db.collection("phone_directory").document(hash).get().await()
+                            if (snap.exists()) {
+                                snap.toObject(PhoneDirectoryEntry::class.java, ServerTimestampBehavior.ESTIMATE)
+                                    ?.takeIf { it.userId.isNotBlank() && it.publicKey.isNotBlank() }
+                                    ?.let { hash to it.toDirectoryProfile() }
+                            } else {
+                                null
+                            }
+                        }.getOrNull()
+                    }
+                }.awaitAll()
+                batchResults.filterNotNull().forEach { (hash, profile) ->
+                    resolved[hash] = profile
+                }
+            }
+            resolved
         }
     }
 
@@ -1950,12 +2493,14 @@ class ElziRepository(
     suspend fun postOfficialAdminStatus(
         text: String,
         bgColorIndex: Int,
+        durationHours: Long = 24L,
     ): Result<Unit> {
         var path = "statuses"
         return try {
             val uid = requireUserId()
             val cleanText = text.trim().take(400)
             require(cleanText.isNotEmpty()) { "Status announcement cannot be empty" }
+            val safeDuration = if (durationHours in listOf(6L, 24L, 48L)) durationHours else 24L
             val id = "st_${UUID.randomUUID().toString().replace("-", "").take(14)}"
             path = "statuses/$id"
             db.collection("statuses").document(id).set(
@@ -1968,6 +2513,10 @@ class ElziRepository(
                     "bgColorIndex" to bgColorIndex.coerceIn(0, 7).toLong(),
                     "discoverable" to true,
                     "viewerUids" to emptyList<String>(),
+                    "reactions" to emptyMap<String, String>(),
+                    "durationHours" to safeDuration,
+                    "fontStyle" to "bold",
+                    "audience" to "public",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
@@ -1988,6 +2537,8 @@ class ElziRepository(
             val safeSeverity = if (config.bannerSeverity == "alert") "alert" else "info"
             val safeSlowMode = if (config.slowModeSeconds in listOf(0L, 5L, 15L, 30L, 60L)) config.slowModeSeconds else 0L
             val safeMaxCallMin = if (config.maxCallMinutes in listOf(0L, 15L, 30L, 60L)) config.maxCallMinutes else 0L
+            val safeMaxVideoStorySec = if (config.maxVideoStorySeconds in listOf(15L, 30L, 60L)) config.maxVideoStorySeconds else 30L
+            val safeMaxVideoMsgSec = if (config.maxVideoMessageSeconds in listOf(15L, 30L, 60L)) config.maxVideoMessageSeconds else 30L
             val safeLatestVer = config.latestVersionCode.coerceIn(1L, 999_999L)
             val safeMinVer = config.minRequiredVersionCode.coerceIn(1L, 999_999L)
             val rawUrl = config.updateUrl.trim().take(300)
@@ -1997,6 +2548,8 @@ class ElziRepository(
                     "bannerText" to config.bannerText.trim().take(240),
                     "bannerSeverity" to safeSeverity,
                     "allowStories" to config.allowStories,
+                    "allowVideoStories" to config.allowVideoStories,
+                    "maxVideoStorySeconds" to safeMaxVideoStorySec,
                     "allowCalls" to config.allowCalls,
                     "allowVideoCalls" to config.allowVideoCalls,
                     "maxCallMinutes" to safeMaxCallMin,
@@ -2004,6 +2557,10 @@ class ElziRepository(
                     "allowBroadcasts" to config.allowBroadcasts,
                     "allowVoiceNotes" to config.allowVoiceNotes,
                     "allowMediaUploads" to config.allowMediaUploads,
+                    "allowVideoMessages" to config.allowVideoMessages,
+                    "maxVideoMessageSeconds" to safeMaxVideoMsgSec,
+                    "allowContactDiscovery" to config.allowContactDiscovery,
+                    "enforceAntiSpamShield" to config.enforceAntiSpamShield,
                     "maintenanceMode" to config.maintenanceMode,
                     "suspendedUids" to config.suspendedUids.distinct().take(200),
                     "slowModeSeconds" to safeSlowMode,

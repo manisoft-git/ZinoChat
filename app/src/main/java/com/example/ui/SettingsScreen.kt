@@ -28,9 +28,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudOff
@@ -54,6 +58,8 @@ import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.DensitySmall
 import androidx.compose.material.icons.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -115,9 +121,14 @@ fun SettingsScreen(
     onOpenStarred: () -> Unit,
     onInviteFriends: () -> Unit,
     onSaveProfile: (displayName: String, handle: String, statusBio: String, avatarColor: Int, discoverable: Boolean) -> Unit,
+    onSavePhoneAndPrivacy: (phoneNumber: String, isPrivateAccount: Boolean) -> Unit = { _, _ -> },
     onUpdateAccountSettings: (dataSaverEnabled: Boolean, readReceiptsEnabled: Boolean) -> Unit,
     onGhostPresenceChanged: (appearOffline: Boolean) -> Unit = {},
     onSendTestNotification: () -> Unit = {},
+    knownProfiles: List<DirectoryProfile> = emptyList(),
+    enforceAntiSpamShieldGlobal: Boolean = false,
+    onUnblockUser: (uid: String, name: String) -> Unit = { _, _ -> },
+    onToggleSilenceUnknownCallers: (Boolean) -> Unit = {},
     onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -139,16 +150,20 @@ fun SettingsScreen(
     }
 
     var showEditProfileSheet by remember { mutableStateOf(false) }
+    var showPhonePrivacyDialog by remember { mutableStateOf(false) }
     var showContactCardDialog by remember { mutableStateOf(false) }
     var showAppearanceDialog by remember { mutableStateOf(false) }
     var showBubbleStyleDialog by remember { mutableStateOf(false) }
     var showFontSizeDialog by remember { mutableStateOf(false) }
     var showChatLockDialog by remember { mutableStateOf(false) }
+    var showBlockedContactsSheet by remember { mutableStateOf(false) }
     var tapCount by remember { mutableIntStateOf(0) }
     var lastTapMs by remember { mutableLongStateOf(0L) }
 
     val dataSaverEnabled = userAccount?.dataSaverEnabled ?: false
     val readReceiptsEnabled = userAccount?.readReceiptsEnabled ?: true
+    val blockedUids = userAccount?.blockedUids.orEmpty()
+    val silenceUnknownCallers = (userAccount?.silenceUnknownCallers == true) || enforceAntiSpamShieldGlobal
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -240,11 +255,23 @@ fun SettingsScreen(
                 modifier = Modifier.padding(vertical = 4.dp),
             )
 
-            // Invite & Share Elzi with Friends
+            // Phone Number & Public/Private Account Visibility
+            val isAccountPublic = ownProfile?.discoverable ?: true
+            val maskedPhone = com.example.data.PhoneContactsManager.maskPhoneForDisplay(userAccount?.phoneNumber)
+            SettingsActionRow(
+                icon = if (isAccountPublic) Icons.Filled.Public else Icons.Filled.Lock,
+                title = "Phone & account privacy",
+                subtitle = "${if (isAccountPublic) "Public (visible to all)" else "Private (contacts only)"} • $maskedPhone",
+                iconTint = MaterialTheme.colorScheme.primary,
+                onClick = { showPhonePrivacyDialog = true },
+                modifier = Modifier.testTag("settings_phone_privacy_row"),
+            )
+
+            // Invite & Share Elzi App with Friends
             SettingsActionRow(
                 icon = Icons.Filled.Share,
-                title = "Invite a friend",
-                subtitle = "Share Elzi so friends can chat with you",
+                title = "Invite a friend (with App)",
+                subtitle = "Share the Elzi app & invite link so friends can join immediately",
                 iconTint = MaterialTheme.colorScheme.primary,
                 onClick = onInviteFriends,
                 modifier = Modifier.testTag("settings_invite_friends"),
@@ -412,6 +439,38 @@ fun SettingsScreen(
                 checked = readReceiptsEnabled,
                 onCheckedChange = { onUpdateAccountSettings(dataSaverEnabled, it) },
                 switchTestTag = "read_receipts_switch",
+            )
+
+            // Stranger Call Shield (Silence Unknown Callers)
+            SettingsSwitchRow(
+                icon = Icons.Filled.Shield,
+                title = "Silence unknown callers",
+                subtitle = if (enforceAntiSpamShieldGlobal) {
+                    "Active globally via Mani\$oft Anti-Spam Shield • Unknown callers silenced"
+                } else {
+                    "Silence incoming calls from people not in your chats or synced contacts"
+                },
+                checked = silenceUnknownCallers,
+                onCheckedChange = { enabled ->
+                    if (!enforceAntiSpamShieldGlobal) {
+                        onToggleSilenceUnknownCallers(enabled)
+                    }
+                },
+                switchTestTag = "silence_unknown_callers_switch",
+            )
+
+            // Blocked Contacts Manager
+            SettingsActionRow(
+                icon = Icons.Filled.Block,
+                title = "Blocked contacts",
+                subtitle = if (blockedUids.isEmpty()) {
+                    "None • Blocked contacts cannot call or notify you"
+                } else {
+                    "${blockedUids.size} blocked • Tap to view & unblock"
+                },
+                iconTint = if (blockedUids.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                onClick = { showBlockedContactsSheet = true },
+                modifier = Modifier.testTag("settings_blocked_contacts_row"),
             )
 
             HorizontalDivider(
@@ -690,6 +749,121 @@ fun SettingsScreen(
         }
     }
 
+    if (showBlockedContactsSheet) {
+        val profilesByUid = remember(knownProfiles) { knownProfiles.associateBy { it.userId } }
+        ModalBottomSheet(
+            onDismissRequest = { showBlockedContactsSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                    .testTag("blocked_contacts_sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Block,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                    Text(
+                        text = "Blocked Contacts (${blockedUids.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text(
+                    text = "Blocked users cannot ring you with calls, their stories are hidden, and their chat alerts are silenced.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (blockedUids.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Shield,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(36.dp),
+                        )
+                        Text(
+                            text = "No blocked contacts",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "You can block any contact from the ⋮ menu inside a chat.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(blockedUids, key = { it }) { uid ->
+                            val profile = profilesByUid[uid]
+                            val resolvedName = profile?.displayName?.ifBlank { null } ?: "Elzi User (${uid.take(6)})"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                MonogramAvatar(
+                                    name = resolvedName,
+                                    colorIndex = profile?.avatarColor?.toInt() ?: (kotlin.math.abs(uid.hashCode()) % 8),
+                                    size = 42.dp,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = resolvedName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val handleText = profile?.handle?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "Blocked contact"
+                                    Text(
+                                        text = handleText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onUnblockUser(uid, resolvedName) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("unblock_user_$uid"),
+                                ) {
+                                    Text("Unblock", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+
     if (showEditProfileSheet) {
         var displayName by remember(ownProfile) { mutableStateOf(ownProfile?.displayName ?: "") }
         var handle by remember(ownProfile) { mutableStateOf(ownProfile?.handle ?: "") }
@@ -942,6 +1116,20 @@ fun SettingsScreen(
             profile = ownProfile,
             onShareInvite = onInviteFriends,
             onDismiss = { showContactCardDialog = false },
+        )
+    }
+
+    if (showPhonePrivacyDialog) {
+        PhoneAndPrivacyOnboardingDialog(
+            initialPhone = userAccount?.phoneNumber.orEmpty(),
+            initialIsPrivate = !(ownProfile?.discoverable ?: true),
+            isFirstTimeOnboarding = false,
+            onSave = { phone, isPrivate ->
+                onSavePhoneAndPrivacy(phone, isPrivate)
+                showPhonePrivacyDialog = false
+            },
+            onKeepPublicDefault = { showPhonePrivacyDialog = false },
+            onDismiss = { showPhonePrivacyDialog = false },
         )
     }
 

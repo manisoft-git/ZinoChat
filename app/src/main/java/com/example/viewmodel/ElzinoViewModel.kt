@@ -36,10 +36,18 @@ import com.example.data.UserAccount
 import com.example.data.UserReport
 import com.example.data.VaultStats
 import com.example.data.ActiveVoicePlayback
+import com.example.data.DeviceContact
+import com.example.data.MatchedElziContact
+import com.example.data.PhoneContactsManager
+import com.example.data.REPORT_ALSO_BLOCKED_TAG
+import com.example.data.VideoStoryMetadata
 import com.example.data.VoiceNoteManager
+import com.example.data.reassembleRawChunks
 import com.example.data.sanitizeLegacyBrandText
+import com.example.data.shouldSuppressIncomingCall
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -110,6 +118,18 @@ class ElziViewModel(
 
     private val _pendingJumpToMessageId = MutableStateFlow<String?>(null)
     val pendingJumpToMessageId: StateFlow<String?> = _pendingJumpToMessageId.asStateFlow()
+
+    private val _matchedContactsOnElzi = MutableStateFlow<List<MatchedElziContact>>(emptyList())
+    val matchedContactsOnElzi: StateFlow<List<MatchedElziContact>> = _matchedContactsOnElzi.asStateFlow()
+
+    private val _contactsToInvite = MutableStateFlow<List<DeviceContact>>(emptyList())
+    val contactsToInvite: StateFlow<List<DeviceContact>> = _contactsToInvite.asStateFlow()
+
+    private val _isSyncingContacts = MutableStateFlow(false)
+    val isSyncingContacts: StateFlow<Boolean> = _isSyncingContacts.asStateFlow()
+
+    private val _hasSyncedContacts = MutableStateFlow(false)
+    val hasSyncedContacts: StateFlow<Boolean> = _hasSyncedContacts.asStateFlow()
 
     private val _callLiveState = MutableStateFlow(CallLiveState())
     val callLiveState: StateFlow<CallLiveState> = _callLiveState.asStateFlow()
@@ -207,7 +227,7 @@ class ElziViewModel(
                         val isIncoming = item.thread.lastSenderUid.isNotBlank() &&
                             item.thread.lastSenderUid != currentUserId
                         val isViewingNow = isAppInForeground && _selectedChatId.value == chatId
-                        if (isIncoming && !item.isVault && !item.isMuted && !isViewingNow) {
+                        if (isIncoming && !item.isVault && !item.isMuted && !item.isBlocked && !isViewingNow) {
                             val isOfficial = item.thread.peerName == OFFICIAL_ADMIN_SENDER ||
                                 item.title == OFFICIAL_ADMIN_SENDER
                             notificationManager.notifyIncomingMessage(
@@ -345,25 +365,17 @@ class ElziViewModel(
     val platformConfig: StateFlow<PlatformConfig> = repository.observePlatformConfig(currentUserId)
         .safeCatchDefault(PlatformConfig(), "platformConfig")
 
-    val statusesState: StateFlow<UiState<List<StatusUpdate>>> = repository.observeActiveStatuses(currentUserId)
-        .toUiState("Unable to load updates")
+    val statusesState: StateFlow<UiState<List<StatusUpdate>>> = combine(
+        repository.observeActiveStatuses(currentUserId),
+        userAccount,
+    ) { statuses, account ->
+        val blockedSet = account?.blockedUids?.toSet().orEmpty()
+        if (blockedSet.isEmpty()) statuses
+        else statuses.filter { it.userId == currentUserId || it.userId !in blockedSet }
+    }.toUiState("Unable to load updates")
 
     val callsState: StateFlow<UiState<List<CallSession>>> = repository.observeCalls(currentUserId)
         .toUiState("Unable to load calls")
-
-    val activeCallSession: StateFlow<CallSession?> = callsState
-        .map { state ->
-            val nowMs = System.currentTimeMillis()
-            (state as? UiState.Success)?.data?.firstOrNull { call ->
-                when (call.status) {
-                    "connected" -> true
-                    // Ignore abandoned stale ringing docs older than 90 seconds so dead calls never trap UI
-                    "ringing" -> (nowMs - call.createdAtMs) < 90_000L
-                    else -> false
-                }
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
 
     val chatsState: StateFlow<UiState<List<ChatListItem>>> = combine(
         repository.observeChats(currentUserId),
@@ -374,13 +386,48 @@ class ElziViewModel(
         val directoryByUid = (dirState as? UiState.Success)?.data?.associateBy { it.userId }.orEmpty()
         val pinnedSet = account?.pinnedChatIds?.toSet().orEmpty()
         val mutedSet = account?.mutedChatIds?.toSet().orEmpty()
+        val blockedSet = account?.blockedUids?.toSet().orEmpty()
         threads.map { thread ->
-            mapThreadToChatListItem(thread, directoryByUid, pinnedSet, mutedSet, keys)
+            mapThreadToChatListItem(thread, directoryByUid, pinnedSet, mutedSet, blockedSet, keys)
         }.sortedWith(
             compareByDescending<ChatListItem> { it.isPinned }
                 .thenByDescending { it.thread.lastMessageAtMs }
         )
     }.toUiState("Unable to load chats")
+
+    val activeCallSession: StateFlow<CallSession?> = combine(
+        callsState,
+        userAccount,
+        platformConfig,
+        chatsState,
+        matchedContactsOnElzi,
+    ) { state, account, config, chatsUi, matchedContacts ->
+        val nowMs = System.currentTimeMillis()
+        val blockedSet = account?.blockedUids?.toSet().orEmpty()
+        val silenceUnknown = (account?.silenceUnknownCallers == true) || config.enforceAntiSpamShield
+        val knownContactUids = buildSet {
+            (chatsUi as? UiState.Success)?.data.orEmpty()
+                .filter { !it.isVault && !it.isGroup && !it.isBlocked && it.peerUid.isNotBlank() }
+                .forEach { add(it.peerUid) }
+            matchedContacts.forEach { add(it.profile.userId) }
+        }
+        (state as? UiState.Success)?.data?.firstOrNull { call ->
+            val eligible = when (call.status) {
+                "connected" -> true
+                // Ignore abandoned stale ringing docs older than 90 seconds so dead calls never trap UI
+                "ringing" -> (nowMs - call.createdAtMs) < 90_000L
+                else -> false
+            }
+            if (!eligible) false
+            else !shouldSuppressIncomingCall(
+                call = call,
+                currentUserId = currentUserId,
+                blockedUids = blockedSet,
+                silenceUnknownCallers = silenceUnknown,
+                knownContactUids = knownContactUids,
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
 
     val vaultStats: StateFlow<VaultStats> = combine(
         chatsState,
@@ -512,6 +559,8 @@ class ElziViewModel(
                                     mediaMimeType = msg.mediaMimeType.orEmpty(),
                                     mediaFileName = msg.mediaFileName.orEmpty(),
                                     mediaDurationSec = (msg.mediaDurationSec ?: 0L).toInt(),
+                                    mediaChunkCount = (msg.mediaChunkCount ?: 0L).toInt(),
+                                    mediaSizeBytes = msg.mediaSizeBytes ?: 0L,
                                     replyToSender = msg.replyToSender,
                                     replyToSnippet = decryptedReply,
                                     reactions = msg.reactions.orEmpty(),
@@ -883,6 +932,10 @@ class ElziViewModel(
             _statusBanner.value = "Elzi is in temporary maintenance mode"
             return
         }
+        if (isPeerBlocked(chatItem)) {
+            _statusBanner.value = "Unblock ${chatItem.title} to send messages"
+            return
+        }
         if (isBlockedByGroupAdminLock(chatItem)) {
             _statusBanner.value = "Only group admins can send messages in this group"
             return
@@ -1217,6 +1270,10 @@ class ElziViewModel(
             _statusBanner.value = "Photo & file uploads are temporarily paused by Mani\$oft"
             return
         }
+        if (isPeerBlocked(chatItem)) {
+            _statusBanner.value = "Unblock ${chatItem.title} to send photos"
+            return
+        }
         if (isBlockedByGroupAdminLock(chatItem)) {
             _statusBanner.value = "Only group admins can send messages in this group"
             return
@@ -1255,6 +1312,10 @@ class ElziViewModel(
         }
         if (!platformConfig.value.allowMediaUploads && !isManisoftAdmin) {
             _statusBanner.value = "Photo & file uploads are temporarily paused by Mani\$oft"
+            return
+        }
+        if (isPeerBlocked(chatItem)) {
+            _statusBanner.value = "Unblock ${chatItem.title} to send photos"
             return
         }
         if (isBlockedByGroupAdminLock(chatItem)) {
@@ -1297,6 +1358,10 @@ class ElziViewModel(
             _statusBanner.value = "Photo & file uploads are temporarily paused by Mani\$oft"
             return
         }
+        if (isPeerBlocked(chatItem)) {
+            _statusBanner.value = "Unblock ${chatItem.title} to send files"
+            return
+        }
         if (isBlockedByGroupAdminLock(chatItem)) {
             _statusBanner.value = "Only group admins can send messages in this group"
             return
@@ -1321,6 +1386,143 @@ class ElziViewModel(
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not read file" }
             _isSendingMedia.value = false
         }
+    }
+
+    fun sendVideoFromUri(
+        chatItem: ChatListItem,
+        uri: Uri,
+        caption: String,
+        startMs: Long,
+        endMs: Long,
+        replyTo: ReplyContext? = null,
+    ) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val cfg = platformConfig.value
+        if (cfg.maintenanceMode && !isManisoftAdmin) {
+            _statusBanner.value = "Elzi is in temporary maintenance mode"
+            return
+        }
+        if (!cfg.allowMediaUploads && !isManisoftAdmin) {
+            _statusBanner.value = "Photo & file uploads are temporarily paused by Mani\$oft"
+            return
+        }
+        if (!cfg.allowVideoMessages && !isManisoftAdmin) {
+            _statusBanner.value = "Video messages are temporarily paused by Mani\$oft"
+            return
+        }
+        if (isPeerBlocked(chatItem)) {
+            _statusBanner.value = "Unblock ${chatItem.title} to send videos"
+            return
+        }
+        if (isBlockedByGroupAdminLock(chatItem)) {
+            _statusBanner.value = "Only group admins can send messages in this group"
+            return
+        }
+        val waitSec = checkSlowModeRemainingSec(chatItem)
+        if (waitSec > 0) {
+            _statusBanner.value = "Slow mode active — please wait ${waitSec}s before sending"
+            return
+        }
+        val me = ownProfile.value ?: return
+        val keys = _identityKeys.value
+        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, keys) ?: return
+        val dataSaver = userAccount.value?.dataSaverEnabled ?: false
+        val maxSec = cfg.effectiveMaxVideoMessageSeconds
+        lastSentByChatMs[chatItem.thread.id] = System.currentTimeMillis()
+        viewModelScope.launch {
+            _isSendingMedia.value = true
+            _statusBanner.value = "Preparing & trimming video…"
+            mediaProcessor.prepareVideoMessageFromUri(
+                uri = uri,
+                startMs = startMs,
+                endMs = endMs,
+                maxDurationSec = maxSec,
+                dataSaverEnabled = dataSaver,
+            )
+                .onSuccess { preparedVideo ->
+                    _statusBanner.value = "Encrypting ${preparedVideo.durationSec}s video (AES-256-GCM)…"
+                    repository.sendEncryptedVideo(
+                        chat = chatItem.thread,
+                        sender = me,
+                        video = preparedVideo,
+                        caption = caption,
+                        sessionKey = sessionKey,
+                        cryptoManager = cryptoManager,
+                        replyTo = replyTo,
+                        senderPublicKey = keys.publicKeyBase64,
+                    )
+                        .onSuccess {
+                            _statusBanner.value = "Encrypted video sent (${preparedVideo.durationSec}s)"
+                        }
+                        .onFailure {
+                            _statusBanner.value = it.localizedMessage ?: "Failed to send video"
+                        }
+                }
+                .onFailure {
+                    _statusBanner.value = it.localizedMessage ?: "Could not prepare selected video"
+                }
+            _isSendingMedia.value = false
+        }
+    }
+
+    suspend fun resolveEncryptedVideoFile(
+        chatItem: ChatListItem,
+        message: DecryptedMessage,
+    ): File? = withContext(Dispatchers.IO) {
+        if (message.messageType != "video" || message.deleted) return@withContext null
+        val cacheDir = appContext?.cacheDir ?: return@withContext null
+        val safeId = message.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        val target = File(cacheDir, "elzi_chat_vid_${safeId}.mp4")
+        if (target.exists() && target.length() > 0L) {
+            return@withContext target
+        }
+
+        val chunks = repository.loadEncryptedVideoChunks(chatItem.thread.id, message.id)
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return@withContext null
+
+        val keys = _identityKeys.value
+        val candidates = buildCandidateSessionKeys(
+            thread = chatItem.thread,
+            livePeerPublicKey = chatItem.peerPublicKey,
+            messageSenderPublicKey = "",
+            keys = keys,
+            messageParticipantUids = chunks.first().participantUids.ifEmpty { chatItem.thread.participantUids },
+        )
+
+        var winningKey: SecretKey? = null
+        val decryptedSlices = ArrayList<ByteArray>(chunks.size)
+        for (candidate in candidates) {
+            val firstDecrypted = cryptoManager.decryptBytes(chunks[0].ciphertext, chunks[0].iv, candidate)
+            if (firstDecrypted != null) {
+                winningKey = candidate
+                decryptedSlices.add(firstDecrypted)
+                break
+            }
+        }
+        val activeKey = winningKey ?: return@withContext null
+        for (i in 1 until chunks.size) {
+            val slice = cryptoManager.decryptBytes(chunks[i].ciphertext, chunks[i].iv, activeKey)
+                ?: return@withContext null
+            decryptedSlices.add(slice)
+        }
+        val fullBytes = reassembleRawChunks(decryptedSlices)
+        if (fullBytes.isEmpty()) return@withContext null
+
+        return@withContext runCatching {
+            val tmp = File(cacheDir, "elzi_chat_vid_${safeId}.tmp")
+            tmp.writeBytes(fullBytes)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(fullBytes)
+                tmp.delete()
+            }
+            target
+        }.getOrNull()
     }
 
     fun saveDecryptedFile(uri: Uri, bytes: ByteArray) {
@@ -1576,6 +1778,47 @@ class ElziViewModel(
         }
     }
 
+    private fun isPeerBlocked(chatItem: ChatListItem): Boolean {
+        if (chatItem.isVault || chatItem.isGroup || chatItem.isOfficialAdmin) return false
+        val blocked = userAccount.value?.blockedUids.orEmpty()
+        return chatItem.peerUid.isNotBlank() && chatItem.peerUid in blocked
+    }
+
+    fun toggleBlockUser(targetUid: String, targetName: String) {
+        val cleanUid = targetUid.trim()
+        if (cleanUid.isBlank() || cleanUid == currentUserId) return
+        val currentlyBlocked = cleanUid in userAccount.value?.blockedUids.orEmpty()
+        viewModelScope.launch {
+            repository.toggleBlockUser(cleanUid, currentlyBlocked)
+                .onSuccess { nowBlocked ->
+                    _statusBanner.value = if (nowBlocked) {
+                        "Blocked $targetName — messages, calls & stories suppressed"
+                    } else {
+                        "Unblocked $targetName"
+                    }
+                }
+                .onFailure {
+                    _statusBanner.value = it.localizedMessage ?: "Unable to update block list"
+                }
+        }
+    }
+
+    fun setSilenceUnknownCallers(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setSilenceUnknownCallers(enabled)
+                .onSuccess {
+                    _statusBanner.value = if (enabled) {
+                        "Stranger Call Shield enabled — unknown callers silenced"
+                    } else {
+                        "Stranger Call Shield turned off"
+                    }
+                }
+                .onFailure {
+                    _statusBanner.value = it.localizedMessage ?: "Unable to update call shield"
+                }
+        }
+    }
+
     fun starMessage(chatItem: ChatListItem, message: DecryptedMessage) {
         viewModelScope.launch {
             repository.starMessage(
@@ -1631,9 +1874,15 @@ class ElziViewModel(
         }
     }
 
-    // --- 24-HOUR STATUS / STORIES ---
+    // --- STATUS / STORIES (6H / 24H / 48H, REACTIONS & E2EE REPLIES) ---
 
-    fun postTextStatus(text: String, bgColorIndex: Int) {
+    fun postTextStatus(
+        text: String,
+        bgColorIndex: Int,
+        durationHours: Long = 24L,
+        fontStyle: String = "classic",
+        audience: String = "public",
+    ) {
         if (isCurrentUserSuspended) {
             _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
             return
@@ -1645,13 +1894,25 @@ class ElziViewModel(
         }
         val me = ownProfile.value ?: return
         viewModelScope.launch {
-            repository.postTextStatus(me, text, bgColorIndex)
-                .onSuccess { _statusBanner.value = "Status shared" }
+            repository.postTextStatus(
+                author = me,
+                text = text,
+                bgColorIndex = bgColorIndex,
+                durationHours = durationHours,
+                fontStyle = fontStyle,
+                audience = audience,
+            )
+                .onSuccess { _statusBanner.value = "Story shared (${durationHours}h)" }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not post status" }
         }
     }
 
-    fun postImageStatus(uri: Uri, caption: String) {
+    fun postImageStatus(
+        uri: Uri,
+        caption: String,
+        durationHours: Long = 24L,
+        audience: String = "public",
+    ) {
         if (isCurrentUserSuspended) {
             _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
             return
@@ -1667,8 +1928,14 @@ class ElziViewModel(
             _isSendingMedia.value = true
             mediaProcessor.prepareFromUri(uri, dataSaver)
                 .onSuccess { media ->
-                    repository.postImageStatus(me, media, caption)
-                        .onSuccess { _statusBanner.value = "Photo status shared" }
+                    repository.postImageStatus(
+                        author = me,
+                        media = media,
+                        caption = caption,
+                        durationHours = durationHours,
+                        audience = audience,
+                    )
+                        .onSuccess { _statusBanner.value = "Photo story shared (${durationHours}h)" }
                         .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not post photo status" }
                 }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not read photo" }
@@ -1676,9 +1943,167 @@ class ElziViewModel(
         }
     }
 
+    suspend fun inspectVideoForStory(uri: Uri): Result<VideoStoryMetadata> =
+        mediaProcessor.inspectVideoUri(uri)
+
+    fun postVideoStatus(
+        uri: Uri,
+        caption: String,
+        startMs: Long,
+        endMs: Long,
+        durationHours: Long = 24L,
+        audience: String = "public",
+    ) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val cfg = platformConfig.value
+        if ((cfg.maintenanceMode || !cfg.allowStories) && !isManisoftAdmin) {
+            _statusBanner.value = "Stories posting is temporarily paused by Mani\$oft"
+            return
+        }
+        if (!cfg.allowVideoStories && !isManisoftAdmin) {
+            _statusBanner.value = "Video stories are temporarily paused by Mani\$oft"
+            return
+        }
+        val me = ownProfile.value ?: return
+        val maxSec = cfg.effectiveMaxVideoStorySeconds
+        viewModelScope.launch {
+            _isSendingMedia.value = true
+            _statusBanner.value = "Preparing video story…"
+            mediaProcessor.prepareVideoStoryFromUri(
+                uri = uri,
+                startMs = startMs,
+                endMs = endMs,
+                maxDurationSec = maxSec,
+            )
+                .onSuccess { preparedVideo ->
+                    _statusBanner.value = "Uploading ${preparedVideo.durationSec}s video story…"
+                    repository.postVideoStatus(
+                        author = me,
+                        video = preparedVideo,
+                        caption = caption,
+                        durationHours = durationHours,
+                        audience = audience,
+                    )
+                        .onSuccess {
+                            _statusBanner.value = "Video story shared (${preparedVideo.durationSec}s • ${durationHours}h)"
+                        }
+                        .onFailure {
+                            _statusBanner.value = it.localizedMessage ?: "Could not upload video story"
+                        }
+                }
+                .onFailure {
+                    _statusBanner.value = it.localizedMessage ?: "Could not prepare selected video"
+                }
+            _isSendingMedia.value = false
+        }
+    }
+
+    suspend fun resolveStatusVideoFile(status: StatusUpdate): File? = withContext(Dispatchers.IO) {
+        if (status.statusType != "video") return@withContext null
+        val cacheDir = appContext?.cacheDir ?: return@withContext null
+        val safeId = status.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        val target = File(cacheDir, "elzi_story_${safeId}.mp4")
+        if (target.exists() && target.length() > 0L) {
+            return@withContext target
+        }
+        val bytes = repository.loadStatusVideoBytes(status.id).getOrNull() ?: return@withContext null
+        return@withContext runCatching {
+            val tmp = File(cacheDir, "elzi_story_${safeId}.tmp")
+            tmp.writeBytes(bytes)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(bytes)
+                tmp.delete()
+            }
+            target
+        }.getOrNull()
+    }
+
     fun markStatusViewed(status: StatusUpdate) {
         if (currentUserId in status.viewerUids) return
         viewModelScope.launch { repository.markStatusViewed(status.id) }
+    }
+
+    fun toggleStatusReaction(status: StatusUpdate, emoji: String) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        viewModelScope.launch {
+            repository.toggleStatusReaction(
+                statusId = status.id,
+                emoji = emoji,
+                currentReactions = status.reactions,
+            ).onFailure {
+                _statusBanner.value = it.localizedMessage ?: "Could not react to story"
+            }
+        }
+    }
+
+    fun replyToStatus(status: StatusUpdate, replyText: String) {
+        val cleanReply = replyText.trim()
+        if (cleanReply.isEmpty()) return
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val cfg = platformConfig.value
+        if (cfg.maintenanceMode && !isManisoftAdmin) {
+            _statusBanner.value = "Maintenance mode active — messaging paused"
+            return
+        }
+        if (status.userId == currentUserId) return
+        val me = ownProfile.value ?: return
+        val keys = _identityKeys.value
+        val activeMe = me.copy(publicKey = keys.publicKeyBase64)
+
+        viewModelScope.launch {
+            val allKnownProfiles = (directoryState.value as? UiState.Success)?.data.orEmpty() +
+                matchedContactsOnElzi.value.map { it.profile } +
+                adminDirectoryUsers.value
+            val targetProfile = allKnownProfiles.firstOrNull { it.userId == status.userId }
+                ?: DirectoryProfile(
+                    id = status.userId,
+                    userId = status.userId,
+                    displayName = status.authorName.ifBlank { "Elzi User" },
+                    handle = status.authorName.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "elzi" },
+                    avatarColor = status.authorColor,
+                    publicKey = activeMe.publicKey,
+                )
+
+            repository.startOrGetDirectChat(activeMe, targetProfile)
+                .onSuccess { thread ->
+                    val sessionKey = resolveSessionKey(thread, targetProfile.publicKey)
+                    val snippet = when (status.statusType) {
+                        "video" -> if (status.text.isNotBlank()) "Video: ${status.text.take(90)}" else "Video story (${status.effectiveVideoDurationSec}s)"
+                        "image" -> if (status.text.isNotBlank()) "Photo: ${status.text.take(90)}" else "Photo story"
+                        else -> status.text.take(100)
+                    }
+                    repository.sendEncryptedText(
+                        chat = thread,
+                        sender = activeMe,
+                        plaintext = cleanReply,
+                        sessionKey = sessionKey,
+                        cryptoManager = cryptoManager,
+                        replyTo = ReplyContext(
+                            messageId = status.id,
+                            senderName = "${status.authorName} • Story",
+                            snippet = snippet,
+                        ),
+                        senderPublicKey = keys.publicKeyBase64,
+                    ).onSuccess {
+                        _statusBanner.value = "Encrypted reply sent to ${status.authorName}"
+                    }.onFailure {
+                        _statusBanner.value = it.localizedMessage ?: "Could not send story reply"
+                    }
+                }
+                .onFailure {
+                    _statusBanner.value = it.localizedMessage ?: "Could not open chat to reply"
+                }
+        }
     }
 
     fun deleteStatus(statusId: String) {
@@ -1690,7 +2115,31 @@ class ElziViewModel(
 
     // --- VOICE & VIDEO CALLS + E2EE REAL-TIME MEDIA COORDINATOR ---
 
+    private val autoDeclinedCallIds = mutableSetOf<String>()
+
     private fun startCallMediaCoordinator() {
+        // Silently decline incoming ringing calls from blocked contacts so the caller stops ringing cleanly
+        viewModelScope.launch {
+            combine(callsState, userAccount) { state, account ->
+                val blocked = account?.blockedUids?.toSet().orEmpty()
+                val calls = (state as? UiState.Success)?.data.orEmpty()
+                calls to blocked
+            }.collect { (calls, blocked) ->
+                if (blocked.isEmpty()) return@collect
+                val nowMs = System.currentTimeMillis()
+                calls.forEach { call ->
+                    if (call.status == "ringing" &&
+                        call.callerUid != currentUserId &&
+                        call.callerUid in blocked &&
+                        (nowMs - call.createdAtMs) < 90_000L &&
+                        autoDeclinedCallIds.add(call.id)
+                    ) {
+                        repository.updateCallStatus(call.id, "declined", 0)
+                    }
+                }
+            }
+        }
+
         viewModelScope.launch {
             activeCallSession.collect { call ->
                 if (call == null) {
@@ -2070,6 +2519,10 @@ class ElziViewModel(
             _statusBanner.value = "Select another Elzi contact to place a call"
             return
         }
+        if (peerUid in userAccount.value?.blockedUids.orEmpty()) {
+            _statusBanner.value = "Unblock $peerName to place a call"
+            return
+        }
         if (isCurrentUserSuspended) {
             _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
             return
@@ -2171,21 +2624,42 @@ class ElziViewModel(
         chatId: String?,
         reason: String,
         details: String,
+        alsoBlock: Boolean = false,
     ) {
         val reporter = ownProfile.value ?: DirectoryProfile(
             userId = currentUserId,
             displayName = Firebase.auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Elzi User",
         )
+        val enrichedDetails = if (alsoBlock) {
+            val base = details.trim()
+            if (base.isBlank()) REPORT_ALSO_BLOCKED_TAG
+            else "$base\n$REPORT_ALSO_BLOCKED_TAG".take(600)
+        } else {
+            details
+        }
         viewModelScope.launch {
-            repository.submitUserReport(
+            val reportResult = repository.submitUserReport(
                 reporter = reporter,
                 reportedUid = reportedUid,
                 reportedName = reportedName,
                 chatId = chatId,
                 reason = reason,
-                details = details,
+                details = enrichedDetails,
             )
-                .onSuccess { _statusBanner.value = "Report sent to Mani\$oft Safety Team" }
+            if (alsoBlock && reportedUid.isNotBlank() && reportedUid != currentUserId) {
+                val alreadyBlocked = reportedUid in userAccount.value?.blockedUids.orEmpty()
+                if (!alreadyBlocked) {
+                    repository.toggleBlockUser(reportedUid, currentlyBlocked = false)
+                }
+            }
+            reportResult
+                .onSuccess {
+                    _statusBanner.value = if (alsoBlock) {
+                        "Reported & blocked $reportedName — Mani\$oft Safety Team notified"
+                    } else {
+                        "Report sent to Mani\$oft Safety Team"
+                    }
+                }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to submit report" }
         }
     }
@@ -2384,17 +2858,17 @@ class ElziViewModel(
         }
     }
 
-    fun adminPostOfficialStatus(text: String, bgColorIndex: Int) {
+    fun adminPostOfficialStatus(text: String, bgColorIndex: Int, durationHours: Long = 24L) {
         viewModelScope.launch {
-            repository.postOfficialAdminStatus(text, bgColorIndex)
+            repository.postOfficialAdminStatus(text, bgColorIndex, durationHours)
                 .onSuccess {
-                    _statusBanner.value = "Posted official $OFFICIAL_ADMIN_SENDER story"
+                    _statusBanner.value = "Posted official $OFFICIAL_ADMIN_SENDER story (${durationHours}h)"
                     logAdminAudit(
                         action = "OFFICIAL_STORY",
                         category = "comms",
                         severity = "info",
                         targetLabel = "Global Stories Feed",
-                        summary = "Posted official story: ${text.trim().take(120)}",
+                        summary = "Posted ${durationHours}h official story: ${text.trim().take(120)}",
                     )
                 }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to post official story" }
@@ -2412,8 +2886,9 @@ class ElziViewModel(
                         if (config.latestVersionCode > 1L) add("WarnVer<${config.latestVersionCode}")
                         if (config.maintenanceMode) add("Maintenance ON")
                         if (config.slowModeSeconds > 0L) add("SlowMode=${config.slowModeSeconds}s")
+                        if (config.enforceAntiSpamShield) add("AntiSpamShield=ON")
                         if (config.bannerText.isNotBlank()) add("Banner: \"${config.bannerText.take(60)}\"")
-                        add("Burn=${config.allowBurnMessages}, Stories=${config.allowStories}, Calls=${config.allowCalls}, Video=${config.allowVideoCalls}, MaxCall=${config.maxCallMinutes}m, Voice=${config.allowVoiceNotes}, Media=${config.allowMediaUploads}, Broadcasts=${config.allowBroadcasts}")
+                        add("Burn=${config.allowBurnMessages}, Stories=${config.allowStories}, VideoStories=${config.allowVideoStories}(${config.effectiveMaxVideoStorySeconds}s), VideoMsgs=${config.allowVideoMessages}(${config.effectiveMaxVideoMessageSeconds}s), Calls=${config.allowCalls}, Video=${config.allowVideoCalls}, MaxCall=${config.maxCallMinutes}m, Voice=${config.allowVoiceNotes}, Media=${config.allowMediaUploads}, Contacts=${config.allowContactDiscovery}, Broadcasts=${config.allowBroadcasts}")
                     }
                     val actionLabel = when {
                         config.appKillSwitch -> "APP_KILL_SWITCH"
@@ -2601,9 +3076,142 @@ class ElziViewModel(
         discoverable: Boolean,
     ) {
         viewModelScope.launch {
-            repository.updateProfile(displayName, handle, statusBio, avatarColor, discoverable)
+            repository.updateProfile(
+                displayName = displayName,
+                handle = handle,
+                statusBio = statusBio,
+                avatarColor = avatarColor,
+                discoverable = discoverable,
+                existingProfile = ownProfile.value,
+            )
                 .onSuccess { _statusBanner.value = "Profile updated" }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to update profile" }
+        }
+    }
+
+    fun savePhoneAndPrivacy(
+        rawPhoneNumber: String,
+        isPrivateAccount: Boolean,
+        onComplete: () -> Unit = {},
+    ) {
+        val profile = ownProfile.value
+        val trimmed = rawPhoneNumber.trim()
+        if (trimmed.isNotEmpty() && !PhoneContactsManager.isValidPhoneInput(trimmed)) {
+            _statusBanner.value = "Enter a valid phone number (7–15 digits)"
+            return
+        }
+        viewModelScope.launch {
+            if (profile != null) {
+                repository.savePhoneAndPrivacy(
+                    rawPhoneNumber = trimmed.ifBlank { null },
+                    discoverable = !isPrivateAccount,
+                    ownProfile = profile,
+                ).onSuccess { normalized ->
+                    val modeLabel = if (isPrivateAccount) "Private (contacts only)" else "Public (everyone on Elzi)"
+                    _statusBanner.value = if (normalized != null) {
+                        "Phone linked • Account set to $modeLabel"
+                    } else {
+                        "Account visibility set to $modeLabel"
+                    }
+                    onComplete()
+                }.onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Unable to save phone & privacy settings"
+                }
+            } else {
+                repository.markPrivacyPromptDone(discoverable = !isPrivateAccount)
+                    .onSuccess {
+                        _statusBanner.value = if (isPrivateAccount) {
+                            "Account set to Private (contacts only)"
+                        } else {
+                            "Account set to Public"
+                        }
+                        onComplete()
+                    }
+                    .onFailure { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Unable to save privacy setting"
+                    }
+            }
+        }
+    }
+
+    fun completePrivacyOnboardingDefault(isPrivateAccount: Boolean = false) {
+        viewModelScope.launch {
+            repository.markPrivacyPromptDone(discoverable = !isPrivateAccount)
+                .onSuccess {
+                    if (isPrivateAccount) {
+                        _statusBanner.value = "Private account active — add your phone in Settings so friends can find you"
+                    }
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Unable to save privacy preference"
+                }
+        }
+    }
+
+    fun syncDeviceContacts(context: Context) {
+        if (!platformConfig.value.allowContactDiscovery && !isManisoftAdmin) {
+            _statusBanner.value = "Contact discovery is temporarily paused by Mani\$oft"
+            return
+        }
+        if (!PhoneContactsManager.hasContactsPermission(context)) {
+            _statusBanner.value = "Allow Contacts access to see who is on Elzi"
+            return
+        }
+        if (_isSyncingContacts.value) return
+
+        viewModelScope.launch {
+            _isSyncingContacts.value = true
+            try {
+                val deviceContacts = PhoneContactsManager.readDeviceContacts(context)
+                if (deviceContacts.isEmpty()) {
+                    _matchedContactsOnElzi.value = emptyList()
+                    _contactsToInvite.value = emptyList()
+                    _hasSyncedContacts.value = true
+                    return@launch
+                }
+
+                val lookupHashes = buildList {
+                    deviceContacts.forEach { c ->
+                        add(c.phoneHash)
+                        c.shortHash?.let { add(it) }
+                    }
+                }.distinct()
+
+                val hashMatches = repository.lookupPhoneHashes(lookupHashes)
+
+                val matched = mutableListOf<MatchedElziContact>()
+                val toInvite = mutableListOf<DeviceContact>()
+                val seenMatchedUids = mutableSetOf<String>()
+
+                deviceContacts.forEach { contact ->
+                    val found = hashMatches[contact.phoneHash]
+                        ?: contact.shortHash?.let { hashMatches[it] }
+                    if (found != null) {
+                        if (found.userId != currentUserId && seenMatchedUids.add(found.userId)) {
+                            matched.add(
+                                MatchedElziContact(
+                                    contactName = contact.name,
+                                    contactNumber = contact.displayNumber,
+                                    profile = found,
+                                )
+                            )
+                        }
+                    } else {
+                        toInvite.add(contact)
+                    }
+                }
+
+                _matchedContactsOnElzi.value = matched.sortedBy { it.contactName.lowercase() }
+                _contactsToInvite.value = toInvite.sortedBy { it.name.lowercase() }
+                _hasSyncedContacts.value = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Contact sync failed: ${e.localizedMessage}")
+                _statusBanner.value = "Could not sync contacts right now"
+            } finally {
+                _isSyncingContacts.value = false
+            }
         }
     }
 
@@ -2675,6 +3283,7 @@ class ElziViewModel(
         directoryByUid: Map<String, DirectoryProfile>,
         pinnedSet: Set<String>,
         mutedSet: Set<String>,
+        blockedSet: Set<String>,
         keys: IdentityKeyBundle,
     ): ChatListItem {
         val isVault = thread.chatType == "vault"
@@ -2713,6 +3322,7 @@ class ElziViewModel(
                 when {
                     plain != null -> ElziMessageFormatter.formatChatListPreview(plain)
                     thread.lastMessageType == "image" -> "Photo"
+                    thread.lastMessageType == "video" -> "Video"
                     thread.lastMessageType == "audio" -> "Voice message"
                     thread.lastMessageType == "file" -> "Document"
                     else -> "Message"
@@ -2751,6 +3361,7 @@ class ElziViewModel(
             disappearingSeconds = thread.disappearingSeconds,
             avatarColorIndex = avatarColor.coerceIn(0, 7),
             isOfficialAdmin = isOfficialAdmin,
+            isBlocked = !isVault && !isGroup && !isOfficialAdmin && peerUid in blockedSet,
         )
     }
 

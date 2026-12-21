@@ -1023,6 +1023,23 @@ private fun ChatListRow(
                                 modifier = Modifier.size(16.dp),
                             )
                         }
+                        if (item.isBlocked) {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                            ) {
+                                Text(
+                                    text = "Blocked",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                        .testTag("chat_blocked_badge_${item.thread.id}"),
+                                )
+                            }
+                        }
                         if (folder != null) {
                             Spacer(Modifier.width(6.dp))
                             Surface(

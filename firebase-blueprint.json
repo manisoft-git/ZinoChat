@@ -7,12 +7,16 @@
       "properties": {
         "userId": { "type": "string", "description": "Authenticated Firebase UID." },
         "email": { "type": "string", "description": "Private Google account email (owner-only)." },
+        "phoneNumber": { "type": "string", "description": "Private normalized phone number (owner-only, never exposed publicly)." },
+        "privacyPromptDone": { "type": "boolean", "description": "Whether the post-signup phone & Public/Private prompt has been completed." },
         "secretPin": { "type": "string", "description": "Passcode for hidden Mani$oft secret console." },
         "stealthMode": { "type": "boolean", "description": "Mask chat message previews on the Chats list." },
         "dataSaverEnabled": { "type": "boolean", "description": "Compress photos more aggressively before encrypting." },
         "readReceiptsEnabled": { "type": "boolean", "description": "Send read receipts when viewing incoming messages." },
         "pinnedChatIds": { "type": "array", "description": "Bounded list of pinned chat IDs." },
         "mutedChatIds": { "type": "array", "description": "Bounded list of muted chat IDs." },
+        "blockedUids": { "type": "array", "items": { "type": "string" }, "description": "Owner-only list of blocked user UIDs (up to 200)." },
+        "silenceUnknownCallers": { "type": "boolean", "description": "When true, incoming calls from strangers not in chats or synced contacts are silenced." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
       },
@@ -26,7 +30,7 @@
         "chatId": { "type": "string" },
         "chatTitle": { "type": "string" },
         "senderName": { "type": "string" },
-        "messageType": { "type": "string", "enum": ["text", "image", "audio", "file"] },
+        "messageType": { "type": "string", "enum": ["text", "image", "audio", "file", "video"] },
         "preview": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
@@ -46,12 +50,32 @@
         "publicKey": { "type": "string", "description": "Base64-encoded X.509 ECDH P-256 public key." },
         "keyFingerprint": { "type": "string" },
         "discoverable": { "type": "boolean" },
+        "phoneHash": { "type": "string", "description": "Salted SHA-256 hash of normalized phone number (zero raw PII)." },
+        "phoneShortHash": { "type": "string", "description": "Salted SHA-256 hash of last 10 digits for cross-country contact matching." },
         "online": { "type": "boolean" },
         "lastSeenAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
       },
       "required": ["userId", "displayName", "handle", "statusBio", "avatarColor", "publicKey", "keyFingerprint", "discoverable", "online", "lastSeenAt", "createdAt", "updatedAt"]
+    },
+    "PhoneDirectoryEntry": {
+      "title": "PhoneDirectoryEntry",
+      "description": "Zero-enumeration exact-hash lookup record keyed by salted SHA-256 phone hash so contacts can find Private & Public Elzi accounts.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "handle": { "type": "string" },
+        "statusBio": { "type": "string" },
+        "avatarColor": { "type": "integer" },
+        "publicKey": { "type": "string" },
+        "keyFingerprint": { "type": "string" },
+        "discoverable": { "type": "boolean" },
+        "online": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "handle", "statusBio", "avatarColor", "publicKey", "keyFingerprint", "discoverable", "online", "updatedAt"]
     },
     "ChatThread": {
       "title": "ChatThread",
@@ -79,7 +103,7 @@
         "typingAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
         "lastCiphertext": { "type": "string" },
         "lastIv": { "type": "string" },
-        "lastMessageType": { "type": "string", "enum": ["none", "text", "image", "audio", "file"] },
+        "lastMessageType": { "type": "string", "enum": ["none", "text", "image", "audio", "file", "video"] },
         "lastSenderUid": { "type": "string" },
         "lastMessageAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
@@ -96,7 +120,7 @@
         "senderUid": { "type": "string" },
         "senderName": { "type": "string" },
         "participantUids": { "type": "array" },
-        "messageType": { "type": "string", "enum": ["text", "image", "audio", "file"] },
+        "messageType": { "type": "string", "enum": ["text", "image", "audio", "file", "video"] },
         "ciphertext": { "type": "string" },
         "iv": { "type": "string" },
         "mediaCiphertext": { "type": "string" },
@@ -106,6 +130,8 @@
         "mediaMimeType": { "type": "string" },
         "mediaFileName": { "type": "string" },
         "mediaDurationSec": { "type": "integer" },
+        "mediaChunkCount": { "type": "integer", "description": "Number of AES-256-GCM encrypted MP4 chunks under chats/{chatId}/messages/{messageId}/chunks." },
+        "mediaSizeBytes": { "type": "integer", "description": "Total byte size of the decrypted MP4 video clip." },
         "replyToId": { "type": "string" },
         "replyToSender": { "type": "string" },
         "replyToCiphertext": { "type": "string" },
@@ -121,24 +147,60 @@
       },
       "required": ["chatId", "senderUid", "senderName", "participantUids", "messageType", "ciphertext", "iv", "senderPublicKey", "readBy", "deleted", "createdAt", "updatedAt"]
     },
+    "EncryptedVideoChunk": {
+      "title": "EncryptedVideoChunk",
+      "description": "Participant-isolated immutable AES-256-GCM encrypted MP4 slice stored under chats/{chatId}/messages/{messageId}/chunks/{chunkId}.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "messageId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "participantUids": { "type": "array", "items": { "type": "string" } },
+        "chunkIndex": { "type": "integer" },
+        "ciphertext": { "type": "string" },
+        "iv": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "messageId", "senderUid", "participantUids", "chunkIndex", "ciphertext", "iv", "createdAt"]
+    },
     "StatusUpdate": {
       "title": "StatusUpdate",
-      "description": "24-hour text or photo status story shared with discoverable Elzi users.",
+      "description": "Custom-expiry (6h/24h/48h) text, photo, or chunked video status story with live emoji reactions and audience control.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "authorName": { "type": "string" },
         "authorColor": { "type": "integer" },
-        "statusType": { "type": "string", "enum": ["text", "image"] },
+        "statusType": { "type": "string", "enum": ["text", "image", "video"] },
         "text": { "type": "string" },
         "bgColorIndex": { "type": "integer" },
-        "imageBase64": { "type": "string" },
+        "imageBase64": { "type": "string", "description": "Photo payload or JPEG poster thumbnail for video stories." },
+        "videoDurationSec": { "type": "integer", "description": "Duration in seconds (1-60) for video status stories." },
+        "videoChunkCount": { "type": "integer", "description": "Number of ordered Base64 MP4 chunks under statuses/{statusId}/chunks." },
+        "videoMimeType": { "type": "string", "description": "MIME type of the video story (e.g. video/mp4)." },
+        "videoSizeBytes": { "type": "integer", "description": "Total raw byte size of the reassembled video clip." },
         "discoverable": { "type": "boolean" },
         "viewerUids": { "type": "array" },
+        "reactions": { "type": "object", "description": "Map of viewer UID to emoji reaction." },
+        "durationHours": { "type": "integer", "enum": [6, 24, 48], "description": "Story lifetime in hours (6, 24, or 48)." },
+        "fontStyle": { "type": "string", "enum": ["classic", "bold", "mono", "serif"] },
+        "audience": { "type": "string", "enum": ["public", "contacts"] },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
       },
       "required": ["userId", "authorName", "authorColor", "statusType", "text", "bgColorIndex", "discoverable", "viewerUids", "createdAt", "updatedAt"]
+    },
+    "StatusVideoChunk": {
+      "title": "StatusVideoChunk",
+      "description": "Ordered immutable Base64 MP4 slice stored under statuses/{statusId}/chunks/{chunkId} so any gallery video can be shared without exceeding Firestore's 1 MB document cap.",
+      "type": "object",
+      "properties": {
+        "chunkIndex": { "type": "integer" },
+        "dataBase64": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chunkIndex", "dataBase64", "ownerUid", "createdAt"]
     },
     "CallSession": {
       "title": "CallSession",
@@ -205,6 +267,8 @@
         "bannerText": { "type": "string" },
         "bannerSeverity": { "type": "string", "enum": ["info", "alert"] },
         "allowStories": { "type": "boolean" },
+        "allowVideoStories": { "type": "boolean", "description": "Allow uploading and watching trimmed MP4 video status stories." },
+        "maxVideoStorySeconds": { "type": "integer", "enum": [15, 30, 60], "description": "Maximum duration cap in seconds for each video story clip." },
         "allowCalls": { "type": "boolean" },
         "allowVideoCalls": { "type": "boolean" },
         "maxCallMinutes": { "type": "integer", "enum": [0, 15, 30, 60] },
@@ -212,6 +276,10 @@
         "allowBroadcasts": { "type": "boolean" },
         "allowVoiceNotes": { "type": "boolean" },
         "allowMediaUploads": { "type": "boolean" },
+        "allowVideoMessages": { "type": "boolean", "description": "Allow sending AES-256-GCM encrypted video messages inside chats." },
+        "maxVideoMessageSeconds": { "type": "integer", "enum": [15, 30, 60], "description": "Maximum duration cap in seconds for each encrypted chat video clip." },
+        "allowContactDiscovery": { "type": "boolean" },
+        "enforceAntiSpamShield": { "type": "boolean", "description": "When true, globally enforces Stranger Call Shield across all users." },
         "maintenanceMode": { "type": "boolean" },
         "suspendedUids": { "type": "array", "items": { "type": "string" } },
         "slowModeSeconds": { "type": "integer", "enum": [0, 5, 15, 30, 60] },
@@ -256,6 +324,10 @@
       "schema": { "$ref": "#/entities/DirectoryProfile" },
       "description": "Public PII-free user directory and ECDH P-256 public key registry."
     },
+    "/phone_directory/{phoneHash}": {
+      "schema": { "$ref": "#/entities/PhoneDirectoryEntry" },
+      "description": "Exact-hash lookup collection (get-only for users, list forbidden) enabling private account discovery by saved phone contacts."
+    },
     "/chats/{chatId}": {
       "schema": { "$ref": "#/entities/ChatThread" },
       "description": "Participant-isolated direct, vault, and group chat threads."
@@ -264,9 +336,17 @@
       "schema": { "$ref": "#/entities/EncryptedMessage" },
       "description": "Participant-isolated AES-256-GCM encrypted message feed."
     },
+    "/chats/{chatId}/messages/{messageId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/EncryptedVideoChunk" },
+      "description": "Zero-knowledge participant-isolated AES-256-GCM encrypted video message chunks."
+    },
     "/statuses/{statusId}": {
       "schema": { "$ref": "#/entities/StatusUpdate" },
-      "description": "24-hour text and photo status updates."
+      "description": "Custom-expiry (6h/24h/48h) text, photo, and video status updates."
+    },
+    "/statuses/{statusId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/StatusVideoChunk" },
+      "description": "Ordered immutable MP4 video story chunks."
     },
     "/calls/{callId}": {
       "schema": { "$ref": "#/entities/CallSession" },

@@ -245,7 +245,7 @@ fun ManisoftSecretPanelDialog(
     onForceEndAllLiveCalls: () -> Unit = {},
     onSendOfficialMessage: (DirectoryProfile, String) -> Unit,
     onBroadcastOfficialMessage: (List<DirectoryProfile>, String) -> Unit,
-    onPostOfficialStatus: (String, Int) -> Unit,
+    onPostOfficialStatus: (String, Int, Long) -> Unit,
     onDeleteStatus: (String) -> Unit,
     onUpdateReportStatus: (String, String, String?) -> Unit,
     onDeleteReport: (String) -> Unit,
@@ -473,6 +473,7 @@ fun ManisoftSecretPanelDialog(
                     totalUsers = allUsers.size,
                     onlineUsers = onlineUsersCount,
                     hiddenUsers = allUsers.count { !it.discoverable },
+                    phoneLinkedUsers = allUsers.count { it.hasLinkedPhone },
                     totalGroups = adminGroups.size,
                     lockedGroups = adminGroups.count { it.isAdminOnlyPosting },
                     activeCallsCount = activeCallsCount,
@@ -646,6 +647,7 @@ private fun ManisoftOverviewTab(
     totalUsers: Int,
     onlineUsers: Int,
     hiddenUsers: Int,
+    phoneLinkedUsers: Int = 0,
     totalGroups: Int,
     lockedGroups: Int,
     activeCallsCount: Int,
@@ -760,6 +762,14 @@ private fun ManisoftOverviewTab(
                             Modifier.weight(1f),
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BlueMetricTile("Public", (totalUsers - hiddenUsers).coerceAtLeast(0).toString(), ManisoftBluePalette.SkyCyan, Modifier.weight(1f))
+                        BlueMetricTile("Private", hiddenUsers.toString(), ManisoftBluePalette.WarningAmber, Modifier.weight(1f))
+                        BlueMetricTile("Phone Linked", phoneLinkedUsers.toString(), ManisoftBluePalette.OnlineGreen, Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -823,11 +833,13 @@ private fun ManisoftOverviewTab(
                         )
                     )
                 }
-                if (!platformConfig.allowVoiceNotes || !platformConfig.allowMediaUploads) {
+                if (!platformConfig.allowVoiceNotes || !platformConfig.allowMediaUploads || !platformConfig.allowVideoMessages || !platformConfig.allowContactDiscovery) {
                     val pausedItems = buildList {
                         if (!platformConfig.allowVoiceNotes) add("Voice Notes")
                         if (!platformConfig.allowMediaUploads) add("Photos & Files")
-                    }.joinToString(" & ")
+                        if (!platformConfig.allowVideoMessages) add("Video Messages")
+                        if (!platformConfig.allowContactDiscovery) add("Contact Sync")
+                    }.joinToString(", ")
                     add(
                         RadarAlert(
                             title = "$pausedItems Paused Globally",
@@ -1030,9 +1042,21 @@ private fun ManisoftOverviewTab(
                     ) {
                         ServiceStatusPill("Burn", platformConfig.allowBurnMessages)
                         ServiceStatusPill("Stories", platformConfig.allowStories)
+                        ServiceStatusPill(
+                            label = "Video Stories (${platformConfig.effectiveMaxVideoStorySeconds}s)",
+                            enabled = platformConfig.allowStories && platformConfig.allowVideoStories,
+                        )
+                        ServiceStatusPill(
+                            label = "Video Msgs (${platformConfig.effectiveMaxVideoMessageSeconds}s)",
+                            enabled = platformConfig.allowMediaUploads && platformConfig.allowVideoMessages,
+                        )
                         ServiceStatusPill("Voice", platformConfig.allowCalls)
-                        ServiceStatusPill("Video", platformConfig.allowCalls && platformConfig.allowVideoCalls)
+                        ServiceStatusPill("Video Calls", platformConfig.allowCalls && platformConfig.allowVideoCalls)
                         ServiceStatusPill("Broadcasts", platformConfig.allowBroadcasts)
+                        ServiceStatusPill(
+                            label = if (platformConfig.enforceAntiSpamShield) "Anti-Spam ON" else "Anti-Spam Opt-In",
+                            enabled = platformConfig.enforceAntiSpamShield,
+                        )
                         ServiceStatusPill(
                             label = if (platformConfig.slowModeSeconds > 0L) "Slow ${platformConfig.slowModeSeconds}s" else "Slow Off",
                             enabled = platformConfig.slowModeSeconds == 0L,
@@ -1175,52 +1199,193 @@ private fun ManisoftOverviewTab(
         }
 
         item {
-            Text(
-                text = "Active Stories Moderation (${activeStatuses.size})",
-                style = MaterialTheme.typography.titleSmall,
-                color = ManisoftBluePalette.TextPrimary,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            val totalViews = remember(activeStatuses) { activeStatuses.sumOf { it.viewerUids.size } }
+            val totalReactions = remember(activeStatuses) { activeStatuses.sumOf { it.totalReactions } }
+            val uniqueAuthors = remember(activeStatuses) { activeStatuses.map { it.userId }.distinct().size }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = ManisoftBluePalette.CardNavy,
+                border = BorderStroke(1.dp, ManisoftBluePalette.SkyCyan.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_stories_ops_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Live Stories Ops & Engagement",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ManisoftBluePalette.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ManisoftBluePalette.SkyCyan.copy(alpha = 0.16f),
+                        ) {
+                            Text(
+                                text = "$uniqueAuthors author(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ManisoftBluePalette.SkyCyan,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    val videoCount = activeStatuses.count { it.statusType == "video" }
+                    val photoCount = activeStatuses.count { it.statusType == "image" }
+                    val textCount = activeStatuses.count { it.statusType != "video" && it.statusType != "image" }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BlueMetricTile("Stories", activeStatuses.size.toString(), ManisoftBluePalette.SkyCyan, Modifier.weight(1f))
+                        BlueMetricTile("Videos", videoCount.toString(), Color(0xFFA855F7), Modifier.weight(1f))
+                        BlueMetricTile("Views", totalViews.toString(), ManisoftBluePalette.OnlineGreen, Modifier.weight(1f))
+                        BlueMetricTile("Reacts", totalReactions.toString(), ManisoftBluePalette.WarningAmber, Modifier.weight(1f))
+                    }
+                    Text(
+                        text = "Breakdown: $videoCount video • $photoCount photo • $textCount text (deleting a video story purges all chunks)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ManisoftBluePalette.TextSecondary,
+                    )
+                }
+            }
         }
 
         if (activeStatuses.isEmpty()) {
             item {
                 Text(
-                    text = "No active 24h stories on Elzi right now.",
+                    text = "No active stories on Elzi right now.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ManisoftBluePalette.TextSecondary,
                 )
             }
         } else {
             items(activeStatuses, key = { it.id }) { status ->
+                val topReactionSummary = remember(status.reactions) {
+                    status.reactionCounts.entries
+                        .sortedByDescending { it.value }
+                        .take(3)
+                        .joinToString(" ") { "${it.key}${it.value}" }
+                }
+                val isVideo = status.statusType == "video"
+                val isImage = status.statusType == "image"
+                val mediaBadgeText = when {
+                    isVideo -> "VIDEO ${status.effectiveVideoDurationSec}s"
+                    isImage -> "PHOTO"
+                    else -> "TEXT"
+                }
+                val mediaBadgeColor = when {
+                    isVideo -> Color(0xFFA855F7)
+                    isImage -> ManisoftBluePalette.SkyCyan
+                    else -> ManisoftBluePalette.TextSecondary
+                }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = ManisoftBluePalette.CardNavy,
-                    border = BorderStroke(1.dp, ManisoftBluePalette.BorderBlue),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (status.authorName == OFFICIAL_ADMIN_SENDER) ManisoftBluePalette.SkyCyan.copy(alpha = 0.65f)
+                        else if (isVideo) Color(0xFFA855F7).copy(alpha = 0.45f)
+                        else ManisoftBluePalette.BorderBlue,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = status.authorName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ManisoftBluePalette.SkyCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = mediaBadgeColor.copy(alpha = 0.18f),
+                                ) {
+                                    Text(
+                                        text = mediaBadgeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mediaBadgeColor,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = ManisoftBluePalette.ElevatedNavy,
+                                ) {
+                                    Text(
+                                        text = "${status.effectiveDurationHours}h • ${formatStoryTimeRemaining(status.expiresAtMs)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ManisoftBluePalette.TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (status.effectiveAudience == "contacts") ManisoftBluePalette.WarningAmber.copy(alpha = 0.16f)
+                                    else ManisoftBluePalette.OnlineGreen.copy(alpha = 0.16f),
+                                ) {
+                                    Text(
+                                        text = if (status.effectiveAudience == "contacts") "CONTACTS" else "PUBLIC",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (status.effectiveAudience == "contacts") ManisoftBluePalette.WarningAmber
+                                        else ManisoftBluePalette.OnlineGreen,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
                             Text(
-                                text = status.authorName,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = ManisoftBluePalette.SkyCyan,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = status.text.ifBlank { "[Photo Story]" },
+                                text = status.text.ifBlank {
+                                    if (isVideo) "[Video Story • ${status.effectiveVideoDurationSec}s]" else "[Photo Story]"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ManisoftBluePalette.TextPrimary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            Text(
+                                text = buildString {
+                                    append("${status.viewerUids.size} view(s) • ${status.totalReactions} reaction(s)")
+                                    if (isVideo) {
+                                        val chunks = status.videoChunkCount ?: 0L
+                                        val sizeKb = ((status.videoSizeBytes ?: 0L) / 1024L)
+                                        if (chunks > 0L) append(" • $chunks chunk(s)")
+                                        if (sizeKb > 0L) append(" (${sizeKb} KB)")
+                                    }
+                                    if (topReactionSummary.isNotBlank()) append(" • $topReactionSummary")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ManisoftBluePalette.TextSecondary,
+                            )
                         }
                         if (isOwnerAdmin) {
-                            IconButton(onClick = { onDeleteStatus(status.id) }) {
+                            IconButton(
+                                onClick = { onDeleteStatus(status.id) },
+                                modifier = Modifier.testTag("admin_delete_story_${status.id}"),
+                            ) {
                                 Icon(
                                     imageVector = Icons.Filled.DeleteForever,
                                     contentDescription = "Delete Story",

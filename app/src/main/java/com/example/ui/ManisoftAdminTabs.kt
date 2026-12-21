@@ -3,6 +3,7 @@ package com.example.ui
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,12 +35,15 @@ import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -72,6 +76,7 @@ import com.example.data.DirectoryProfile
 import com.example.data.ElziMessageFormatter
 import com.example.data.OFFICIAL_ADMIN_SENDER
 import com.example.data.PlatformConfig
+import com.example.data.REPORT_ALSO_BLOCKED_TAG
 import com.example.data.UserReport
 import com.example.ui.theme.JetBrainsMonoFamily
 
@@ -91,7 +96,7 @@ fun ManisoftUsersTab(
     modifier: Modifier = Modifier,
 ) {
     var search by remember { mutableStateOf("") }
-    var filter by remember { mutableIntStateOf(0) } // 0=All, 1=Online, 2=Hidden, 3=Suspended
+    var filter by remember { mutableIntStateOf(0) } // 0=All, 1=Online, 2=Private, 3=Suspended, 4=Phone Linked
     var confirmDeleteUser by remember { mutableStateOf<DirectoryProfile?>(null) }
     var confirmUnfreezeAll by remember { mutableStateOf(false) }
     var inspectedUser by remember { mutableStateOf<DirectoryProfile?>(null) }
@@ -108,6 +113,7 @@ fun ManisoftUsersTab(
                 1 -> u.online
                 2 -> !u.discoverable
                 3 -> u.userId in suspendedSet
+                4 -> u.hasLinkedPhone
                 else -> true
             }
             val matchesQuery = q.isEmpty() ||
@@ -146,8 +152,9 @@ fun ManisoftUsersTab(
                 listOf(
                     "All (${users.size})",
                     "Online",
-                    "Hidden",
+                    "Private (${users.count { !it.discoverable }})",
                     "Suspended (${suspendedSet.size})",
+                    "Phone (${users.count { it.hasLinkedPhone }})",
                 ).forEachIndexed { idx, title ->
                     FilterChip(
                         selected = filter == idx,
@@ -326,9 +333,23 @@ fun ManisoftUsersTab(
                                             )
                                         }
                                     }
+                                    if (user.hasLinkedPhone) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = ManisoftBluePalette.OnlineGreen.copy(alpha = 0.2f),
+                                        ) {
+                                            Text(
+                                                text = "PHONE",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ManisoftBluePalette.OnlineGreen,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
                                 }
                                 Text(
-                                    text = "@${user.handle} • ${if (user.discoverable) "Active" else "Hidden"}",
+                                    text = "@${user.handle} • ${if (user.discoverable) "Public" else "Private (Contacts Only)"}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (user.discoverable) ManisoftBluePalette.SkyCyan else ManisoftBluePalette.WarningAmber,
                                 )
@@ -801,6 +822,59 @@ fun ManisoftReportsTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
+            val openCount = reports.count { it.status == "open" }
+            val blockedEscalations = reports.count { REPORT_ALSO_BLOCKED_TAG in it.details }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = ManisoftBluePalette.CardNavy,
+                border = BorderStroke(
+                    1.dp,
+                    if (blockedEscalations > 0) ManisoftBluePalette.AlertCrimson.copy(alpha = 0.6f)
+                    else ManisoftBluePalette.BorderBlue,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_reports_safety_telemetry"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(horizontalAlignment = Alignment.Start) {
+                        Text("OPEN", style = MaterialTheme.typography.labelSmall, color = ManisoftBluePalette.TextSecondary)
+                        Text(
+                            text = "$openCount",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (openCount > 0) ManisoftBluePalette.AlertCrimson else ManisoftBluePalette.OnlineGreen,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("BLOCKED ESCALATIONS", style = MaterialTheme.typography.labelSmall, color = ManisoftBluePalette.TextSecondary)
+                        Text(
+                            text = "$blockedEscalations",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (blockedEscalations > 0) ManisoftBluePalette.AlertCrimson else ManisoftBluePalette.SkyCyan,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("FROZEN USERS", style = MaterialTheme.typography.labelSmall, color = ManisoftBluePalette.TextSecondary)
+                        Text(
+                            text = "${suspendedUids.size}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (suspendedUids.isNotEmpty()) ManisoftBluePalette.WarningAmber else ManisoftBluePalette.TextPrimary,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -922,6 +996,34 @@ fun ManisoftReportsTab(
                             style = MaterialTheme.typography.labelMedium,
                             color = ManisoftBluePalette.SkyCyan,
                         )
+
+                        if (REPORT_ALSO_BLOCKED_TAG in report.details) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = ManisoftBluePalette.AlertCrimson.copy(alpha = 0.22f),
+                                border = BorderStroke(1.dp, ManisoftBluePalette.AlertCrimson.copy(alpha = 0.65f)),
+                                modifier = Modifier.testTag("report_blocked_escalation_badge_${report.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Block,
+                                        contentDescription = null,
+                                        tint = ManisoftBluePalette.AlertCrimson,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "HIGH SEVERITY • REPORTER BLOCKED USER",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ManisoftBluePalette.AlertCrimson,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                }
+                            }
+                        }
 
                         if (report.details.isNotBlank()) {
                             Surface(
@@ -1076,7 +1178,7 @@ fun ManisoftOfficialCommsTab(
     currentUserId: String,
     onSendOfficialMessage: (DirectoryProfile, String) -> Unit,
     onBroadcastOfficialMessage: (List<DirectoryProfile>, String) -> Unit,
-    onPostOfficialStatus: (String, Int) -> Unit,
+    onPostOfficialStatus: (String, Int, Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val recipientList = remember(users, currentUserId) { users.filter { it.userId != currentUserId } }
@@ -1084,6 +1186,7 @@ fun ManisoftOfficialCommsTab(
     var directMessageText by remember { mutableStateOf("") }
     var broadcastText by remember { mutableStateOf("") }
     var officialStoryText by remember { mutableStateOf("") }
+    var officialStoryHours by remember { mutableStateOf(24L) }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
@@ -1226,7 +1329,7 @@ fun ManisoftOfficialCommsTab(
             }
         }
 
-        // 3. Official Global 24h Story in Updates
+        // 3. Official Global Story in Updates (6h / 24h / 48h)
         item {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -1238,16 +1341,37 @@ fun ManisoftOfficialCommsTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = "Post Official $OFFICIAL_ADMIN_SENDER Story",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = ManisoftBluePalette.TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Post Official $OFFICIAL_ADMIN_SENDER Story",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ManisoftBluePalette.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "${officialStoryText.length}/400",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(6L to "6 Hours", 24L to "24 Hours", 48L to "48 Hours").forEach { (hrs, label) ->
+                            FilterChip(
+                                selected = officialStoryHours == hrs,
+                                onClick = { officialStoryHours = hrs },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("admin_official_story_ttl_$hrs"),
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = officialStoryText,
                         onValueChange = { if (it.length <= 400) officialStoryText = it },
-                        label = { Text("24-hour verified announcement story") },
+                        label = { Text("Verified global announcement story") },
                         minLines = 2,
                         maxLines = 3,
                         colors = manisoftBlueTextFieldColors(),
@@ -1257,16 +1381,18 @@ fun ManisoftOfficialCommsTab(
                     Button(
                         onClick = {
                             if (officialStoryText.isNotBlank()) {
-                                onPostOfficialStatus(officialStoryText, 3)
+                                onPostOfficialStatus(officialStoryText, 3, officialStoryHours)
                                 officialStoryText = ""
                             }
                         },
                         enabled = officialStoryText.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = ManisoftBluePalette.RoyalBlue),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_publish_official_story_button"),
                     ) {
-                        Text("Publish Official Story", fontWeight = FontWeight.Bold)
+                        Text("Publish Official Story (${officialStoryHours}h)", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1329,12 +1455,15 @@ fun OfficialQuickMessageDialog(
 fun ReportUserDialog(
     reportedName: String,
     initialDetails: String = "",
+    showBlockOption: Boolean = false,
     onSubmit: (reason: String, details: String) -> Unit,
+    onSubmitWithBlock: ((reason: String, details: String, alsoBlock: Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val reasons = listOf("Spam", "Harassment", "Impersonation", "Scam / Fraud", "Inappropriate Content")
     var selectedReason by remember { mutableStateOf(reasons.first()) }
     var details by remember(initialDetails) { mutableStateOf(initialDetails) }
+    var alsoBlock by remember(showBlockOption) { mutableStateOf(showBlockOption) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1376,15 +1505,54 @@ fun ReportUserDialog(
                         .fillMaxWidth()
                         .testTag("report_details_input"),
                 )
+                if (showBlockOption) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { alsoBlock = !alsoBlock },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = alsoBlock,
+                                onCheckedChange = { alsoBlock = it },
+                                colors = CheckboxDefaults.colors(checkedColor = ManisoftBluePalette.AlertCrimson),
+                                modifier = Modifier.testTag("report_also_block_checkbox"),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Also block $reportedName",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Silences their calls, stories & chat alerts immediately",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSubmit(selectedReason, details) },
+                onClick = {
+                    if (onSubmitWithBlock != null) {
+                        onSubmitWithBlock(selectedReason, details, showBlockOption && alsoBlock)
+                    } else {
+                        onSubmit(selectedReason, details)
+                    }
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = ManisoftBluePalette.AlertCrimson),
                 modifier = Modifier.testTag("submit_user_report_button"),
             ) {
-                Text("Submit Report")
+                Text(if (showBlockOption && alsoBlock) "Report & Block" else "Submit Report")
             }
         },
         dismissButton = {
@@ -1405,6 +1573,8 @@ fun ManisoftPlatformControlsTab(
     var bannerText by remember(config.bannerText) { mutableStateOf(config.bannerText) }
     var bannerSeverity by remember(config.bannerSeverity) { mutableStateOf(config.bannerSeverity) }
     var allowStories by remember(config.allowStories) { mutableStateOf(config.allowStories) }
+    var allowVideoStories by remember(config.allowVideoStories) { mutableStateOf(config.allowVideoStories) }
+    var maxVideoStorySeconds by remember(config.maxVideoStorySeconds) { mutableStateOf(config.effectiveMaxVideoStorySeconds) }
     var allowCalls by remember(config.allowCalls) { mutableStateOf(config.allowCalls) }
     var allowVideoCalls by remember(config.allowVideoCalls) { mutableStateOf(config.allowVideoCalls) }
     var maxCallMinutes by remember(config.maxCallMinutes) { mutableStateOf(config.maxCallMinutes) }
@@ -1412,6 +1582,10 @@ fun ManisoftPlatformControlsTab(
     var allowBroadcasts by remember(config.allowBroadcasts) { mutableStateOf(config.allowBroadcasts) }
     var allowVoiceNotes by remember(config.allowVoiceNotes) { mutableStateOf(config.allowVoiceNotes) }
     var allowMediaUploads by remember(config.allowMediaUploads) { mutableStateOf(config.allowMediaUploads) }
+    var allowVideoMessages by remember(config.allowVideoMessages) { mutableStateOf(config.allowVideoMessages) }
+    var maxVideoMessageSeconds by remember(config.maxVideoMessageSeconds) { mutableStateOf(config.effectiveMaxVideoMessageSeconds) }
+    var allowContactDiscovery by remember(config.allowContactDiscovery) { mutableStateOf(config.allowContactDiscovery) }
+    var enforceAntiSpamShield by remember(config.enforceAntiSpamShield) { mutableStateOf(config.enforceAntiSpamShield) }
     var maintenanceMode by remember(config.maintenanceMode) { mutableStateOf(config.maintenanceMode) }
     var slowModeSeconds by remember(config.slowModeSeconds) { mutableStateOf(config.slowModeSeconds) }
 
@@ -1419,6 +1593,8 @@ fun ManisoftPlatformControlsTab(
         nextBanner: String = bannerText,
         nextSeverity: String = bannerSeverity,
         nextStories: Boolean = allowStories,
+        nextVideoStories: Boolean = allowVideoStories,
+        nextMaxVideoStorySeconds: Long = maxVideoStorySeconds,
         nextCalls: Boolean = allowCalls,
         nextVideoCalls: Boolean = allowVideoCalls,
         nextMaxCallMinutes: Long = maxCallMinutes,
@@ -1426,6 +1602,10 @@ fun ManisoftPlatformControlsTab(
         nextBroadcasts: Boolean = allowBroadcasts,
         nextVoiceNotes: Boolean = allowVoiceNotes,
         nextMediaUploads: Boolean = allowMediaUploads,
+        nextVideoMessages: Boolean = allowVideoMessages,
+        nextMaxVideoMessageSeconds: Long = maxVideoMessageSeconds,
+        nextContactDiscovery: Boolean = allowContactDiscovery,
+        nextAntiSpamShield: Boolean = enforceAntiSpamShield,
         nextMaintenance: Boolean = maintenanceMode,
         nextSlowMode: Long = slowModeSeconds,
     ) {
@@ -1434,6 +1614,8 @@ fun ManisoftPlatformControlsTab(
                 bannerText = nextBanner,
                 bannerSeverity = nextSeverity,
                 allowStories = nextStories,
+                allowVideoStories = nextVideoStories,
+                maxVideoStorySeconds = nextMaxVideoStorySeconds,
                 allowCalls = nextCalls,
                 allowVideoCalls = nextVideoCalls,
                 maxCallMinutes = nextMaxCallMinutes,
@@ -1441,6 +1623,10 @@ fun ManisoftPlatformControlsTab(
                 allowBroadcasts = nextBroadcasts,
                 allowVoiceNotes = nextVoiceNotes,
                 allowMediaUploads = nextMediaUploads,
+                allowVideoMessages = nextVideoMessages,
+                maxVideoMessageSeconds = nextMaxVideoMessageSeconds,
+                allowContactDiscovery = nextContactDiscovery,
+                enforceAntiSpamShield = nextAntiSpamShield,
                 maintenanceMode = nextMaintenance,
                 slowModeSeconds = nextSlowMode,
             )
@@ -1488,6 +1674,8 @@ fun ManisoftPlatformControlsTab(
                                 bannerText = ""
                                 bannerSeverity = "info"
                                 allowStories = true
+                                allowVideoStories = true
+                                maxVideoStorySeconds = 30L
                                 allowCalls = true
                                 allowVideoCalls = true
                                 maxCallMinutes = 0L
@@ -1495,12 +1683,18 @@ fun ManisoftPlatformControlsTab(
                                 allowBroadcasts = true
                                 allowVoiceNotes = true
                                 allowMediaUploads = true
+                                allowVideoMessages = true
+                                maxVideoMessageSeconds = 30L
+                                allowContactDiscovery = true
+                                enforceAntiSpamShield = false
                                 maintenanceMode = false
                                 slowModeSeconds = 0L
                                 pushConfig(
                                     nextBanner = "",
                                     nextSeverity = "info",
                                     nextStories = true,
+                                    nextVideoStories = true,
+                                    nextMaxVideoStorySeconds = 30L,
                                     nextCalls = true,
                                     nextVideoCalls = true,
                                     nextMaxCallMinutes = 0L,
@@ -1508,6 +1702,10 @@ fun ManisoftPlatformControlsTab(
                                     nextBroadcasts = true,
                                     nextVoiceNotes = true,
                                     nextMediaUploads = true,
+                                    nextVideoMessages = true,
+                                    nextMaxVideoMessageSeconds = 30L,
+                                    nextContactDiscovery = true,
+                                    nextAntiSpamShield = false,
                                     nextMaintenance = false,
                                     nextSlowMode = 0L,
                                 )
@@ -1524,22 +1722,28 @@ fun ManisoftPlatformControlsTab(
                         }
                         Button(
                             onClick = {
-                                val msg = "Quiet Hours active — 15s slow-mode enabled on chats"
+                                val msg = "Quiet Hours active — 15s slow-mode & Stranger Call Shield enabled"
                                 bannerText = msg
                                 bannerSeverity = "info"
                                 allowStories = false
+                                allowVideoStories = false
+                                allowVideoMessages = false
                                 allowCalls = true
                                 allowBurnMessages = true
                                 allowBroadcasts = false
+                                enforceAntiSpamShield = true
                                 maintenanceMode = false
                                 slowModeSeconds = 15L
                                 pushConfig(
                                     nextBanner = msg,
                                     nextSeverity = "info",
                                     nextStories = false,
+                                    nextVideoStories = false,
+                                    nextVideoMessages = false,
                                     nextCalls = true,
                                     nextBurn = true,
                                     nextBroadcasts = false,
+                                    nextAntiSpamShield = true,
                                     nextMaintenance = false,
                                     nextSlowMode = 15L,
                                 )
@@ -1559,10 +1763,12 @@ fun ManisoftPlatformControlsTab(
                                 val msg = "Scheduled Mani\$oft security lockdown in progress"
                                 bannerText = msg
                                 bannerSeverity = "alert"
+                                enforceAntiSpamShield = true
                                 maintenanceMode = true
                                 pushConfig(
                                     nextBanner = msg,
                                     nextSeverity = "alert",
+                                    nextAntiSpamShield = true,
                                     nextMaintenance = true,
                                 )
                             },
@@ -1783,7 +1989,7 @@ fun ManisoftPlatformControlsTab(
                     )
                     AdminFeatureToggleRow(
                         title = "24-Hour Stories / Updates",
-                        subtitle = "Allow users to post new text and photo stories",
+                        subtitle = "Allow users to post new text, photo, and video stories",
                         checked = allowStories,
                         enabled = isOwnerAdmin,
                         onCheckedChange = {
@@ -1791,6 +1997,55 @@ fun ManisoftPlatformControlsTab(
                             pushConfig(nextStories = it)
                         },
                     )
+                    AdminFeatureToggleRow(
+                        title = "Video Status Stories",
+                        subtitle = "Allow trimmed gallery MP4 video status uploads & playback",
+                        checked = allowVideoStories,
+                        enabled = isOwnerAdmin && allowStories,
+                        tag = "admin_toggle_video_stories",
+                        onCheckedChange = {
+                            allowVideoStories = it
+                            pushConfig(nextVideoStories = it)
+                        },
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Max Video Story Clip Length",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ManisoftBluePalette.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Controls maximum duration per video story clip across Elzi.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(15L to "15s", 30L to "30s", 60L to "60s").forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = maxVideoStorySeconds == sec,
+                                    enabled = isOwnerAdmin && allowStories && allowVideoStories,
+                                    onClick = {
+                                        maxVideoStorySeconds = sec
+                                        pushConfig(nextMaxVideoStorySeconds = sec)
+                                    },
+                                    label = { Text(label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = ManisoftBluePalette.SkyCyan,
+                                        selectedLabelColor = Color.Black,
+                                        containerColor = ManisoftBluePalette.ElevatedNavy,
+                                        labelColor = ManisoftBluePalette.TextSecondary,
+                                    ),
+                                    modifier = Modifier.testTag("admin_max_video_story_$sec"),
+                                )
+                            }
+                        }
+                    }
                     AdminFeatureToggleRow(
                         title = "Voice & Video Calls",
                         subtitle = "Allow starting new real-time E2EE calls",
@@ -1869,6 +2124,77 @@ fun ManisoftPlatformControlsTab(
                         onCheckedChange = {
                             allowMediaUploads = it
                             pushConfig(nextMediaUploads = it)
+                        },
+                    )
+                    AdminFeatureToggleRow(
+                        title = "Encrypted In-Chat Videos",
+                        subtitle = "Allow trimmed AES-256-GCM chunked MP4 video messages inside chats",
+                        checked = allowVideoMessages,
+                        enabled = isOwnerAdmin && allowMediaUploads,
+                        tag = "admin_toggle_video_messages",
+                        onCheckedChange = {
+                            allowVideoMessages = it
+                            pushConfig(nextVideoMessages = it)
+                        },
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Max Chat Video Clip Length",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ManisoftBluePalette.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Controls maximum duration per E2EE chat video clip across Elzi.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(15L to "15s", 30L to "30s", 60L to "60s").forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = maxVideoMessageSeconds == sec,
+                                    enabled = isOwnerAdmin && allowMediaUploads && allowVideoMessages,
+                                    onClick = {
+                                        maxVideoMessageSeconds = sec
+                                        pushConfig(nextMaxVideoMessageSeconds = sec)
+                                    },
+                                    label = { Text(label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = ManisoftBluePalette.SkyCyan,
+                                        selectedLabelColor = Color.Black,
+                                        containerColor = ManisoftBluePalette.ElevatedNavy,
+                                        labelColor = ManisoftBluePalette.TextSecondary,
+                                    ),
+                                    modifier = Modifier.testTag("admin_max_video_msg_$sec"),
+                                )
+                            }
+                        }
+                    }
+                    AdminFeatureToggleRow(
+                        title = "Phonebook Contact Discovery",
+                        subtitle = "Allow SHA-256 device contact sync for Public & Private account matching",
+                        checked = allowContactDiscovery,
+                        enabled = isOwnerAdmin,
+                        tag = "admin_toggle_contact_discovery",
+                        onCheckedChange = {
+                            allowContactDiscovery = it
+                            pushConfig(nextContactDiscovery = it)
+                        },
+                    )
+                    AdminFeatureToggleRow(
+                        title = "Global Anti-Spam & Stranger Call Shield",
+                        subtitle = "Enforce Silence Unknown Callers across every Elzi account to stop spam waves",
+                        checked = enforceAntiSpamShield,
+                        enabled = isOwnerAdmin,
+                        tag = "admin_toggle_anti_spam_shield",
+                        onCheckedChange = {
+                            enforceAntiSpamShield = it
+                            pushConfig(nextAntiSpamShield = it)
                         },
                     )
                     AdminFeatureToggleRow(

@@ -100,15 +100,19 @@ import kotlinx.coroutines.delay
 
 private enum class ElziTab { CHATS, UPDATES, CALLS, SETTINGS }
 
-fun shareElziInvite(context: Context, handle: String?) {
-    val handleLine = if (!handle.isNullOrBlank()) "\nFind me on Elzi as @$handle" else ""
-    val text = "Hey! Join me on Elzi — a cute, fast, private pink messenger from Mani\$oft!$handleLine"
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, "Join me on Elzi")
-        putExtra(Intent.EXTRA_TEXT, text)
-    }
-    context.startActivity(Intent.createChooser(intent, "Invite friends to Elzi"))
+fun shareElziInvite(
+    context: Context,
+    handle: String?,
+    downloadUrl: String? = null,
+    contactName: String? = null,
+) {
+    com.example.data.PhoneContactsManager.shareElziAppInvite(
+        context = context,
+        contactName = contactName,
+        senderHandle = handle,
+        downloadUrl = downloadUrl,
+        attachAppFile = true,
+    )
 }
 
 @Composable
@@ -258,6 +262,10 @@ private fun AuthenticatedElziShell(
     val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
     val isSearchingGlobal by viewModel.isSearchingGlobal.collectAsStateWithLifecycle()
     val pendingJumpToMessageId by viewModel.pendingJumpToMessageId.collectAsStateWithLifecycle()
+    val matchedContactsOnElzi by viewModel.matchedContactsOnElzi.collectAsStateWithLifecycle()
+    val contactsToInvite by viewModel.contactsToInvite.collectAsStateWithLifecycle()
+    val isSyncingContacts by viewModel.isSyncingContacts.collectAsStateWithLifecycle()
+    val hasSyncedContacts by viewModel.hasSyncedContacts.collectAsStateWithLifecycle()
     val readCursors by ChatReadCursorStore.cursors.collectAsStateWithLifecycle()
     val pendingDeepLink by NotificationDeepLinkBus.pending.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -267,6 +275,7 @@ private fun AuthenticatedElziShell(
     var showStarredDialog by remember { mutableStateOf(false) }
     var showSecretPinGate by remember { mutableStateOf(false) }
     var showSecretPanel by remember { mutableStateOf(false) }
+    var dismissedOnboardingLocally by remember(currentUserId) { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     // Request Android 13+ POST_NOTIFICATIONS once after sign-in so alerts work out of the box
@@ -422,6 +431,10 @@ private fun AuthenticatedElziShell(
             onReportUser = { reportedUid, reportedName, reason, details ->
                 viewModel.submitUserReport(reportedUid, reportedName, openChat.thread.id, reason, details)
             },
+            onReportUserWithBlock = { reportedUid, reportedName, reason, details, alsoBlock ->
+                viewModel.submitUserReport(reportedUid, reportedName, openChat.thread.id, reason, details, alsoBlock)
+            },
+            onToggleBlockUser = { viewModel.toggleBlockUser(openChat.peerUid, openChat.title) },
             onShowMessage = viewModel::showBanner,
             allowBurnMessages = platformConfig.allowBurnMessages || viewModel.isManisoftAdmin,
             onSendBurnMessage = { sec, text, reply -> viewModel.sendBurnMessage(openChat, sec, text, reply) },
@@ -456,6 +469,13 @@ private fun AuthenticatedElziShell(
             onSeekVoicePlayback = viewModel::seekVoicePlayback,
             allowVoiceNotes = platformConfig.allowVoiceNotes || viewModel.isManisoftAdmin,
             allowMediaUploads = platformConfig.allowMediaUploads || viewModel.isManisoftAdmin,
+            allowVideoMessages = platformConfig.allowVideoMessages || viewModel.isManisoftAdmin,
+            maxVideoMessageSeconds = platformConfig.effectiveMaxVideoMessageSeconds,
+            onInspectVideo = viewModel::inspectVideoForStory,
+            onSendVideoUri = { uri, caption, startMs, endMs, reply ->
+                viewModel.sendVideoFromUri(openChat, uri, caption, startMs, endMs, reply)
+            },
+            onResolveEncryptedVideoFile = { msg -> viewModel.resolveEncryptedVideoFile(openChat, msg) },
             modifier = modifier,
         )
     }
@@ -588,11 +608,25 @@ private fun AuthenticatedElziShell(
                                     userAccount = userAccount,
                                     starredCount = starredMessages.size,
                                     onOpenStarred = { showStarredDialog = true },
-                                    onInviteFriends = { shareElziInvite(context, ownProfile?.handle) },
+                                    onInviteFriends = {
+                                        shareElziInvite(
+                                            context = context,
+                                            handle = ownProfile?.handle,
+                                            downloadUrl = platformConfig.safeHttpsUpdateUrl,
+                                        )
+                                    },
                                     onSaveProfile = viewModel::updateProfile,
+                                    onSavePhoneAndPrivacy = { phone, isPrivate ->
+                                        viewModel.savePhoneAndPrivacy(phone, isPrivate)
+                                    },
                                     onUpdateAccountSettings = viewModel::updateAccountSettings,
                                     onGhostPresenceChanged = viewModel::syncGhostPresence,
                                     onSendTestNotification = viewModel::sendTestNotification,
+                                    knownProfiles = ((directoryState as? UiState.Success)?.data.orEmpty() +
+                                        matchedContactsOnElzi.map { it.profile }).distinctBy { it.userId },
+                                    enforceAntiSpamShieldGlobal = platformConfig.enforceAntiSpamShield,
+                                    onUnblockUser = viewModel::toggleBlockUser,
+                                    onToggleSilenceUnknownCallers = viewModel::setSilenceUnknownCallers,
                                     onSignOutClick = { onSignOut { viewModel.markOfflineBeforeSignOut() } },
                                 )
                             }
@@ -651,9 +685,17 @@ private fun AuthenticatedElziShell(
                                         ownProfile = ownProfile,
                                         currentUserId = currentUserId,
                                         isUploading = isSendingMedia,
+                                        knownProfiles = (directoryState as? UiState.Success)?.data.orEmpty() + matchedContactsOnElzi.map { it.profile },
+                                        allowVideoStories = platformConfig.allowVideoStories || viewModel.isManisoftAdmin,
+                                        maxVideoStorySeconds = platformConfig.effectiveMaxVideoStorySeconds,
                                         onPostTextStatus = viewModel::postTextStatus,
                                         onPostImageStatus = viewModel::postImageStatus,
+                                        onInspectVideo = viewModel::inspectVideoForStory,
+                                        onPostVideoStatus = viewModel::postVideoStatus,
+                                        onResolveStatusVideoFile = viewModel::resolveStatusVideoFile,
                                         onMarkStatusViewed = viewModel::markStatusViewed,
+                                        onToggleStatusReaction = viewModel::toggleStatusReaction,
+                                        onReplyToStatus = viewModel::replyToStatus,
                                         onDeleteStatus = viewModel::deleteStatus,
                                     )
 
@@ -841,9 +883,17 @@ private fun AuthenticatedElziShell(
                                     ownProfile = ownProfile,
                                     currentUserId = currentUserId,
                                     isUploading = isSendingMedia,
+                                    knownProfiles = (directoryState as? UiState.Success)?.data.orEmpty() + matchedContactsOnElzi.map { it.profile },
+                                    allowVideoStories = platformConfig.allowVideoStories || viewModel.isManisoftAdmin,
+                                    maxVideoStorySeconds = platformConfig.effectiveMaxVideoStorySeconds,
                                     onPostTextStatus = viewModel::postTextStatus,
                                     onPostImageStatus = viewModel::postImageStatus,
+                                    onInspectVideo = viewModel::inspectVideoForStory,
+                                    onPostVideoStatus = viewModel::postVideoStatus,
+                                    onResolveStatusVideoFile = viewModel::resolveStatusVideoFile,
                                     onMarkStatusViewed = viewModel::markStatusViewed,
+                                    onToggleStatusReaction = viewModel::toggleStatusReaction,
+                                    onReplyToStatus = viewModel::replyToStatus,
                                     onDeleteStatus = viewModel::deleteStatus,
                                 )
 
@@ -859,11 +909,25 @@ private fun AuthenticatedElziShell(
                                     userAccount = userAccount,
                                     starredCount = starredMessages.size,
                                     onOpenStarred = { showStarredDialog = true },
-                                    onInviteFriends = { shareElziInvite(context, ownProfile?.handle) },
+                                    onInviteFriends = {
+                                        shareElziInvite(
+                                            context = context,
+                                            handle = ownProfile?.handle,
+                                            downloadUrl = platformConfig.safeHttpsUpdateUrl,
+                                        )
+                                    },
                                     onSaveProfile = viewModel::updateProfile,
+                                    onSavePhoneAndPrivacy = { phone, isPrivate ->
+                                        viewModel.savePhoneAndPrivacy(phone, isPrivate)
+                                    },
                                     onUpdateAccountSettings = viewModel::updateAccountSettings,
                                     onGhostPresenceChanged = viewModel::syncGhostPresence,
                                     onSendTestNotification = viewModel::sendTestNotification,
+                                    knownProfiles = ((directoryState as? UiState.Success)?.data.orEmpty() +
+                                        matchedContactsOnElzi.map { it.profile }).distinctBy { it.userId },
+                                    enforceAntiSpamShieldGlobal = platformConfig.enforceAntiSpamShield,
+                                    onUnblockUser = viewModel::toggleBlockUser,
+                                    onToggleSilenceUnknownCallers = viewModel::setSilenceUnknownCallers,
                                     onSignOutClick = { onSignOut { viewModel.markOfflineBeforeSignOut() } },
                                 )
                             }
@@ -921,10 +985,45 @@ private fun AuthenticatedElziShell(
         }
     }
 
+    // Post-signup popup prompting the user to add their phone number & choose Public (default) vs Private
+    val showFirstTimePrivacyModal = userAccount != null &&
+        ownProfile != null &&
+        !userAccount!!.privacyPromptDone &&
+        !dismissedOnboardingLocally &&
+        lifecycleGate != AppLifecycleGateState.KILL_SWITCHED &&
+        lifecycleGate != AppLifecycleGateState.VERSION_BLOCKED
+    if (showFirstTimePrivacyModal) {
+        PhoneAndPrivacyOnboardingDialog(
+            initialPhone = userAccount?.phoneNumber.orEmpty(),
+            initialIsPrivate = !(ownProfile?.discoverable ?: true),
+            isFirstTimeOnboarding = true,
+            onSave = { phone, isPrivate ->
+                dismissedOnboardingLocally = true
+                viewModel.savePhoneAndPrivacy(phone, isPrivate)
+            },
+            onKeepPublicDefault = {
+                dismissedOnboardingLocally = true
+                viewModel.completePrivacyOnboardingDefault(isPrivateAccount = false)
+            },
+            onDismiss = {
+                dismissedOnboardingLocally = true
+                viewModel.completePrivacyOnboardingDefault(isPrivateAccount = false)
+            },
+        )
+    }
+
     if (showNewChatSheet) {
         NewChatAndGroupSheet(
             directoryState = directoryState,
             currentUserId = currentUserId,
+            matchedContactsOnElzi = matchedContactsOnElzi,
+            contactsToInvite = contactsToInvite,
+            isSyncingContacts = isSyncingContacts,
+            hasSyncedContacts = hasSyncedContacts,
+            allowContactDiscovery = platformConfig.allowContactDiscovery || viewModel.isManisoftAdmin,
+            senderHandle = ownProfile?.handle,
+            officialDownloadUrl = platformConfig.safeHttpsUpdateUrl,
+            onSyncContacts = { viewModel.syncDeviceContacts(context) },
             onStartDirectChat = { peer ->
                 viewModel.openDirectChat(peer)
                 currentTab = ElziTab.CHATS
@@ -933,7 +1032,30 @@ private fun AuthenticatedElziShell(
                 viewModel.createGroupChat(name, color, members)
                 currentTab = ElziTab.CHATS
             },
-            onInviteFriends = { shareElziInvite(context, ownProfile?.handle) },
+            onInviteFriends = {
+                shareElziInvite(
+                    context = context,
+                    handle = ownProfile?.handle,
+                    downloadUrl = platformConfig.safeHttpsUpdateUrl,
+                )
+            },
+            onInviteContactWithApp = { contact ->
+                shareElziInvite(
+                    context = context,
+                    handle = ownProfile?.handle,
+                    downloadUrl = platformConfig.safeHttpsUpdateUrl,
+                    contactName = contact.name,
+                )
+            },
+            onInviteContactSms = { contact ->
+                com.example.data.PhoneContactsManager.openSmsInvite(
+                    context = context,
+                    phoneNumber = contact.normalizedNumber,
+                    contactName = contact.name,
+                    senderHandle = ownProfile?.handle,
+                    downloadUrl = platformConfig.safeHttpsUpdateUrl,
+                )
+            },
             onDismiss = { showNewChatSheet = false },
         )
     }

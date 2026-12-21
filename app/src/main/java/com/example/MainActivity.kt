@@ -22,6 +22,7 @@ import com.example.data.ChatReadCursorStore
 import com.example.data.ElziNotificationManager
 import com.example.data.GhostPrivacyStore
 import com.example.data.MessageReminderStore
+import com.example.data.MutedStoriesStore
 import com.example.data.NotificationDeepLinkBus
 import com.example.data.NotificationPrefStore
 import com.example.data.OfflineOutboxStore
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
         GhostPrivacyStore.init(this)
         NotificationPrefStore.init(this)
         OfflineOutboxStore.init(this)
+        MutedStoriesStore.init(this)
         ElziNotificationManager(this).ensureChannels()
         NotificationDeepLinkBus.publishFromIntent(intent)
         enableEdgeToEdge(

@@ -57,15 +57,23 @@ service cloud.firestore {
 
     // --- Entity Validation Blueprints ---
 
+    function isValidPhoneHashId(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
     function isValidUserAccount(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
+             (!('phoneNumber' in data) || data.phoneNumber == null || (data.phoneNumber is string && data.phoneNumber.size() <= 24)) &&
+             (!('privacyPromptDone' in data) || data.privacyPromptDone is bool) &&
              data.secretPin is string && data.secretPin.size() >= 4 && data.secretPin.size() <= 32 &&
              data.stealthMode is bool &&
              data.dataSaverEnabled is bool &&
              data.readReceiptsEnabled is bool &&
              isBoundedStringList(data.pinnedChatIds, 100) &&
              isBoundedStringList(data.mutedChatIds, 200) &&
+             (!('blockedUids' in data) || isBoundedStringList(data.blockedUids, 200)) &&
+             (!('silenceUnknownCallers' in data) || data.silenceUnknownCallers is bool) &&
              (!('keyBackupPublic' in data) || data.keyBackupPublic == null || (data.keyBackupPublic is string && data.keyBackupPublic.size() <= 512)) &&
              (!('keyBackupCiphertext' in data) || data.keyBackupCiphertext == null || (data.keyBackupCiphertext is string && data.keyBackupCiphertext.size() <= 1024)) &&
              (!('keyBackupIv' in data) || data.keyBackupIv == null || (data.keyBackupIv is string && data.keyBackupIv.size() <= 128)) &&
@@ -77,7 +85,7 @@ service cloud.firestore {
       return data.chatId is string && data.chatId.size() >= 1 && data.chatId.size() <= 128 &&
              data.chatTitle is string && data.chatTitle.size() >= 1 && data.chatTitle.size() <= 80 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
-             data.messageType is string && data.messageType in ['text', 'image', 'audio', 'file'] &&
+             data.messageType is string && data.messageType in ['text', 'image', 'audio', 'file', 'video'] &&
              data.preview is string && data.preview.size() <= 500 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -92,9 +100,24 @@ service cloud.firestore {
              data.publicKey is string && data.publicKey.size() >= 16 && data.publicKey.size() <= 512 &&
              data.keyFingerprint is string && data.keyFingerprint.size() >= 4 && data.keyFingerprint.size() <= 80 &&
              data.discoverable is bool &&
+             (!('phoneHash' in data) || data.phoneHash == null || isValidPhoneHashId(data.phoneHash)) &&
+             (!('phoneShortHash' in data) || data.phoneShortHash == null || isValidPhoneHashId(data.phoneShortHash)) &&
              data.online is bool &&
              isValidTimestamp(data.lastSeenAt) &&
              isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPhoneDirectoryEntry(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.handle is string && data.handle.size() >= 3 && data.handle.size() <= 32 &&
+             data.statusBio is string && data.statusBio.size() <= 140 &&
+             data.avatarColor is int && data.avatarColor >= 0 && data.avatarColor <= 7 &&
+             data.publicKey is string && data.publicKey.size() >= 16 && data.publicKey.size() <= 512 &&
+             data.keyFingerprint is string && data.keyFingerprint.size() >= 4 && data.keyFingerprint.size() <= 80 &&
+             data.discoverable is bool &&
+             data.online is bool &&
              isValidTimestamp(data.updatedAt);
     }
 
@@ -120,7 +143,7 @@ service cloud.firestore {
              (!('typingAt' in data) || data.typingAt == null || isValidTimestamp(data.typingAt)) &&
              data.lastCiphertext is string && data.lastCiphertext.size() <= 12000 &&
              data.lastIv is string && data.lastIv.size() <= 128 &&
-             data.lastMessageType is string && data.lastMessageType in ['none', 'text', 'image', 'audio', 'file'] &&
+             data.lastMessageType is string && data.lastMessageType in ['none', 'text', 'image', 'audio', 'file', 'video'] &&
              data.lastSenderUid is string && data.lastSenderUid.size() <= 128 &&
              isValidTimestamp(data.lastMessageAt) &&
              isValidTimestamp(data.createdAt) &&
@@ -132,7 +155,7 @@ service cloud.firestore {
              data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
              isBoundedStringList(data.participantUids, 20) && data.participantUids.size() >= 1 &&
-             data.messageType is string && data.messageType in ['text', 'image', 'audio', 'file'] &&
+             data.messageType is string && data.messageType in ['text', 'image', 'audio', 'file', 'video'] &&
              data.ciphertext is string && data.ciphertext.size() >= 1 && data.ciphertext.size() <= 20000 &&
              data.iv is string && data.iv.size() >= 4 && data.iv.size() <= 128 &&
              (!('mediaCiphertext' in data) || data.mediaCiphertext == null || (data.mediaCiphertext is string && data.mediaCiphertext.size() <= 650000)) &&
@@ -142,6 +165,8 @@ service cloud.firestore {
              (!('mediaMimeType' in data) || data.mediaMimeType == null || (data.mediaMimeType is string && data.mediaMimeType.size() <= 120)) &&
              (!('mediaFileName' in data) || data.mediaFileName == null || (data.mediaFileName is string && data.mediaFileName.size() <= 160)) &&
              (!('mediaDurationSec' in data) || data.mediaDurationSec == null || (data.mediaDurationSec is int && data.mediaDurationSec >= 0 && data.mediaDurationSec <= 300)) &&
+             (!('mediaChunkCount' in data) || data.mediaChunkCount == null || (data.mediaChunkCount is int && data.mediaChunkCount >= 0 && data.mediaChunkCount <= 20)) &&
+             (!('mediaSizeBytes' in data) || data.mediaSizeBytes == null || (data.mediaSizeBytes is int && data.mediaSizeBytes >= 0 && data.mediaSizeBytes <= 12000000)) &&
              (!('replyToId' in data) || data.replyToId == null || (data.replyToId is string && data.replyToId.size() <= 128)) &&
              (!('replyToSender' in data) || data.replyToSender == null || (data.replyToSender is string && data.replyToSender.size() <= 60)) &&
              (!('replyToCiphertext' in data) || data.replyToCiphertext == null || (data.replyToCiphertext is string && data.replyToCiphertext.size() <= 4000)) &&
@@ -156,18 +181,44 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidEncryptedVideoChunk(data) {
+      return data.chatId is string && data.chatId.size() >= 1 && data.chatId.size() <= 128 &&
+             data.messageId is string && data.messageId.size() >= 1 && data.messageId.size() <= 128 &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             isBoundedStringList(data.participantUids, 20) && data.participantUids.size() >= 1 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 20 &&
+             data.ciphertext is string && data.ciphertext.size() >= 1 && data.ciphertext.size() <= 700000 &&
+             data.iv is string && data.iv.size() >= 4 && data.iv.size() <= 128 &&
+             isValidTimestamp(data.createdAt);
+    }
+
     function isValidStatusUpdate(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
              data.authorColor is int && data.authorColor >= 0 && data.authorColor <= 7 &&
-             data.statusType is string && data.statusType in ['text', 'image'] &&
+             data.statusType is string && data.statusType in ['text', 'image', 'video'] &&
              data.text is string && data.text.size() <= 400 &&
              data.bgColorIndex is int && data.bgColorIndex >= 0 && data.bgColorIndex <= 7 &&
              (!('imageBase64' in data) || data.imageBase64 == null || (data.imageBase64 is string && data.imageBase64.size() <= 650000)) &&
+             (!('videoDurationSec' in data) || data.videoDurationSec == null || (data.videoDurationSec is int && data.videoDurationSec >= 1 && data.videoDurationSec <= 60)) &&
+             (!('videoChunkCount' in data) || data.videoChunkCount == null || (data.videoChunkCount is int && data.videoChunkCount >= 1 && data.videoChunkCount <= 20)) &&
+             (!('videoMimeType' in data) || data.videoMimeType == null || (data.videoMimeType is string && data.videoMimeType.size() <= 40)) &&
+             (!('videoSizeBytes' in data) || data.videoSizeBytes == null || (data.videoSizeBytes is int && data.videoSizeBytes >= 1 && data.videoSizeBytes <= 12000000)) &&
              data.discoverable is bool &&
              isBoundedStringList(data.viewerUids, 500) &&
+             (!('reactions' in data) || data.reactions == null || (data.reactions is map && data.reactions.size() <= 200)) &&
+             (!('durationHours' in data) || data.durationHours == null || (data.durationHours is int && data.durationHours in [6, 24, 48])) &&
+             (!('fontStyle' in data) || data.fontStyle == null || (data.fontStyle is string && data.fontStyle in ['classic', 'bold', 'mono', 'serif'])) &&
+             (!('audience' in data) || data.audience == null || (data.audience is string && data.audience in ['public', 'contacts'])) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStatusVideoChunk(data) {
+      return data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 20 &&
+             data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 700000 &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             isValidTimestamp(data.createdAt);
     }
 
     function isValidCallSession(data) {
@@ -216,6 +267,8 @@ service cloud.firestore {
       return data.bannerText is string && data.bannerText.size() <= 240 &&
              data.bannerSeverity is string && data.bannerSeverity in ['info', 'alert'] &&
              data.allowStories is bool &&
+             (!('allowVideoStories' in data) || data.allowVideoStories is bool) &&
+             (!('maxVideoStorySeconds' in data) || (data.maxVideoStorySeconds is int && data.maxVideoStorySeconds in [15, 30, 60])) &&
              data.allowCalls is bool &&
              (!('allowVideoCalls' in data) || data.allowVideoCalls is bool) &&
              (!('maxCallMinutes' in data) || (data.maxCallMinutes is int && data.maxCallMinutes in [0, 15, 30, 60])) &&
@@ -223,6 +276,10 @@ service cloud.firestore {
              data.allowBroadcasts is bool &&
              (!('allowVoiceNotes' in data) || data.allowVoiceNotes is bool) &&
              (!('allowMediaUploads' in data) || data.allowMediaUploads is bool) &&
+             (!('allowVideoMessages' in data) || data.allowVideoMessages is bool) &&
+             (!('maxVideoMessageSeconds' in data) || (data.maxVideoMessageSeconds is int && data.maxVideoMessageSeconds in [15, 30, 60])) &&
+             (!('allowContactDiscovery' in data) || data.allowContactDiscovery is bool) &&
+             (!('enforceAntiSpamShield' in data) || data.enforceAntiSpamShield is bool) &&
              data.maintenanceMode is bool &&
              (!('suspendedUids' in data) || isBoundedStringList(data.suspendedUids, 200)) &&
              (!('slowModeSeconds' in data) || (data.slowModeSeconds is int && data.slowModeSeconds in [0, 5, 15, 30, 60])) &&
@@ -257,7 +314,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'secretPin', 'stealthMode', 'dataSaverEnabled', 'readReceiptsEnabled', 'pinnedChatIds', 'mutedChatIds', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'email', 'secretPin', 'stealthMode', 'dataSaverEnabled', 'readReceiptsEnabled', 'pinnedChatIds', 'mutedChatIds', 'keyBackupPublic', 'keyBackupCiphertext', 'keyBackupIv', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'phoneNumber', 'privacyPromptDone', 'secretPin', 'stealthMode', 'dataSaverEnabled', 'readReceiptsEnabled', 'pinnedChatIds', 'mutedChatIds', 'blockedUids', 'silenceUnknownCallers', 'keyBackupPublic', 'keyBackupCiphertext', 'keyBackupIv', 'createdAt', 'updatedAt']) &&
                        isValidUserAccount(incoming());
 
       allow update: if isSignedIn() &&
@@ -266,7 +323,7 @@ service cloud.firestore {
                        isValidUserAccount(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'secretPin', 'stealthMode', 'dataSaverEnabled', 'readReceiptsEnabled', 'pinnedChatIds', 'mutedChatIds', 'keyBackupPublic', 'keyBackupCiphertext', 'keyBackupIv', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phoneNumber', 'privacyPromptDone', 'secretPin', 'stealthMode', 'dataSaverEnabled', 'readReceiptsEnabled', 'pinnedChatIds', 'mutedChatIds', 'blockedUids', 'silenceUnknownCallers', 'keyBackupPublic', 'keyBackupCiphertext', 'keyBackupIv', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isManisoftAdmin());
 
@@ -308,7 +365,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'displayName', 'handle', 'statusBio', 'avatarColor', 'publicKey', 'keyFingerprint', 'discoverable', 'online', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'statusBio', 'avatarColor', 'publicKey', 'keyFingerprint', 'discoverable', 'online', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'statusBio', 'avatarColor', 'publicKey', 'keyFingerprint', 'discoverable', 'phoneHash', 'phoneShortHash', 'online', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
                        isValidDirectoryProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -318,12 +375,40 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        (
                          (request.auth.uid == userId &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'statusBio', 'avatarColor', 'publicKey', 'keyFingerprint', 'discoverable', 'online', 'lastSeenAt', 'updatedAt'])) ||
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'statusBio', 'avatarColor', 'publicKey', 'keyFingerprint', 'discoverable', 'phoneHash', 'phoneShortHash', 'online', 'lastSeenAt', 'updatedAt'])) ||
                          (isManisoftAdmin() &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['discoverable', 'statusBio', 'updatedAt']))
                        );
 
       allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isManisoftAdmin());
+    }
+
+    // --- 2b. Zero-Enumeration SHA-256 Phone Lookup Directory (Private & Public Contact Matching) ---
+    match /phone_directory/{phoneHash} {
+      // Exact-document GET only: callers must already know the exact phone number to derive its SHA-256 hash
+      allow get: if isSignedIn() && isValidPhoneHashId(phoneHash);
+      // Strictly block listing/enumeration by regular users
+      allow list: if isManisoftAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidPhoneHashId(phoneHash) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'handle', 'statusBio', 'avatarColor', 'publicKey', 'keyFingerprint', 'discoverable', 'online', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'statusBio', 'avatarColor', 'publicKey', 'keyFingerprint', 'discoverable', 'online', 'updatedAt']) &&
+                       isValidPhoneDirectoryEntry(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidPhoneHashId(phoneHash) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'handle', 'statusBio', 'avatarColor', 'publicKey', 'keyFingerprint', 'discoverable', 'online', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'statusBio', 'avatarColor', 'publicKey', 'keyFingerprint', 'discoverable', 'online', 'updatedAt']) &&
+                       isValidPhoneDirectoryEntry(incoming());
+
+      allow delete: if isSignedIn() && isValidPhoneHashId(phoneHash) && (
+        existing().userId == request.auth.uid ||
+        isManisoftAdmin()
+      );
     }
 
     // --- 3. Participant-Isolated Chat Threads & Encrypted Messages ---
@@ -400,7 +485,7 @@ service cloud.firestore {
                          incoming().senderUid == request.auth.uid &&
                          request.auth.uid in incoming().participantUids &&
                          incoming().keys().hasAll(['chatId', 'senderUid', 'senderName', 'participantUids', 'messageType', 'ciphertext', 'iv', 'senderPublicKey', 'readBy', 'deleted', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['chatId', 'senderUid', 'senderName', 'participantUids', 'messageType', 'ciphertext', 'iv', 'mediaCiphertext', 'mediaIv', 'mediaWidth', 'mediaHeight', 'mediaMimeType', 'mediaFileName', 'mediaDurationSec', 'replyToId', 'replyToSender', 'replyToCiphertext', 'replyToIv', 'reactions', 'edited', 'forwarded', 'senderPublicKey', 'readBy', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['chatId', 'senderUid', 'senderName', 'participantUids', 'messageType', 'ciphertext', 'iv', 'mediaCiphertext', 'mediaIv', 'mediaWidth', 'mediaHeight', 'mediaMimeType', 'mediaFileName', 'mediaDurationSec', 'mediaChunkCount', 'mediaSizeBytes', 'replyToId', 'replyToSender', 'replyToCiphertext', 'replyToIv', 'reactions', 'edited', 'forwarded', 'senderPublicKey', 'readBy', 'deleted', 'createdAt', 'updatedAt']) &&
                          isValidEncryptedMessage(incoming()) &&
                          exists(/databases/$(database)/documents/chats/$(chatId)) &&
                          canPostToChat(chatId, incoming().participantUids);
@@ -434,19 +519,46 @@ service cloud.firestore {
                          );
 
         allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && existing().senderUid == request.auth.uid;
+
+        match /chunks/{chunkId} {
+          // Strictly zero-knowledge participant-only access (not even Mani$oft admin can read private chat video chunks)
+          allow get, list: if isSignedIn() && isValidId(chatId) && isValidId(messageId) &&
+                              exists(/databases/$(database)/documents/chats/$(chatId)) &&
+                              request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids;
+
+          allow create: if isSignedIn() &&
+                           isValidId(chatId) &&
+                           isValidId(messageId) &&
+                           isValidId(chunkId) &&
+                           incoming().chatId == chatId &&
+                           incoming().messageId == messageId &&
+                           incoming().senderUid == request.auth.uid &&
+                           request.auth.uid in incoming().participantUids &&
+                           exists(/databases/$(database)/documents/chats/$(chatId)/messages/$(messageId)) &&
+                           get(/databases/$(database)/documents/chats/$(chatId)/messages/$(messageId)).data.senderUid == request.auth.uid &&
+                           get(/databases/$(database)/documents/chats/$(chatId)/messages/$(messageId)).data.participantUids == incoming().participantUids &&
+                           incoming().keys().hasAll(['chatId', 'messageId', 'senderUid', 'participantUids', 'chunkIndex', 'ciphertext', 'iv', 'createdAt']) &&
+                           incoming().keys().hasOnly(['chatId', 'messageId', 'senderUid', 'participantUids', 'chunkIndex', 'ciphertext', 'iv', 'createdAt']) &&
+                           isValidEncryptedVideoChunk(incoming());
+
+          allow update: if false;
+
+          allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && isValidId(chunkId) &&
+                           existing().senderUid == request.auth.uid;
+        }
       }
     }
 
-    // --- 4. 24-Hour Status Updates ---
+    // --- 4. Status Updates / Stories (6h / 24h / 48h Text, Photo & Chunked Video + Reactions) ---
     match /statuses/{statusId} {
-      allow get: if isSignedIn() && isValidId(statusId) && resource != null && (existing().discoverable == true || existing().userId == request.auth.uid);
-      allow list: if isSignedIn() && (existing().discoverable == true || existing().userId == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(statusId) && resource != null && (existing().discoverable == true || existing().userId == request.auth.uid || isManisoftAdmin());
+      allow list: if isSignedIn() && (existing().discoverable == true || existing().userId == request.auth.uid || isManisoftAdmin());
 
       allow create: if isSignedIn() &&
                        isValidId(statusId) &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'authorName', 'authorColor', 'statusType', 'text', 'bgColorIndex', 'discoverable', 'viewerUids', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'authorName', 'authorColor', 'statusType', 'text', 'bgColorIndex', 'imageBase64', 'discoverable', 'viewerUids', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'authorColor', 'statusType', 'text', 'bgColorIndex', 'imageBase64', 'videoDurationSec', 'videoChunkCount', 'videoMimeType', 'videoSizeBytes', 'discoverable', 'viewerUids', 'reactions', 'durationHours', 'fontStyle', 'audience', 'createdAt', 'updatedAt']) &&
                        isValidStatusUpdate(incoming());
 
       allow update: if isSignedIn() &&
@@ -456,10 +568,37 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().authorName == existing().authorName &&
                        incoming().statusType == existing().statusType &&
+                       incoming().text == existing().text &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['viewerUids', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['viewerUids', 'reactions', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(statusId) && (existing().userId == request.auth.uid || isManisoftAdmin());
+
+      match /chunks/{chunkId} {
+        allow get, list: if isSignedIn() && isValidId(statusId) &&
+                            exists(/databases/$(database)/documents/statuses/$(statusId)) && (
+                              get(/databases/$(database)/documents/statuses/$(statusId)).data.discoverable == true ||
+                              get(/databases/$(database)/documents/statuses/$(statusId)).data.userId == request.auth.uid ||
+                              isManisoftAdmin()
+                            );
+
+        allow create: if isSignedIn() &&
+                         isValidId(statusId) &&
+                         isValidId(chunkId) &&
+                         incoming().ownerUid == request.auth.uid &&
+                         exists(/databases/$(database)/documents/statuses/$(statusId)) &&
+                         get(/databases/$(database)/documents/statuses/$(statusId)).data.userId == request.auth.uid &&
+                         incoming().keys().hasAll(['chunkIndex', 'dataBase64', 'ownerUid', 'createdAt']) &&
+                         incoming().keys().hasOnly(['chunkIndex', 'dataBase64', 'ownerUid', 'createdAt']) &&
+                         isValidStatusVideoChunk(incoming());
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() && isValidId(statusId) && isValidId(chunkId) && (
+          existing().ownerUid == request.auth.uid ||
+          isManisoftAdmin()
+        );
+      }
     }
 
     // --- 5. Real-Time Voice & Video Call Signaling + Zero-Knowledge E2EE Media Relay ---
@@ -570,9 +709,9 @@ service cloud.firestore {
                                configId == 'global' &&
                                incoming().keys().hasAll(['bannerText', 'bannerSeverity', 'allowStories', 'allowCalls', 'allowBurnMessages', 'allowBroadcasts', 'maintenanceMode', 'updatedBy', 'updatedAt']) &&
                                incoming().keys().hasOnly([
-                                 'bannerText', 'bannerSeverity', 'allowStories', 'allowCalls',
+                                 'bannerText', 'bannerSeverity', 'allowStories', 'allowVideoStories', 'maxVideoStorySeconds', 'allowCalls',
                                  'allowVideoCalls', 'maxCallMinutes',
-                                 'allowBurnMessages', 'allowBroadcasts', 'allowVoiceNotes', 'allowMediaUploads', 'maintenanceMode',
+                                 'allowBurnMessages', 'allowBroadcasts', 'allowVoiceNotes', 'allowMediaUploads', 'allowVideoMessages', 'maxVideoMessageSeconds', 'allowContactDiscovery', 'enforceAntiSpamShield', 'maintenanceMode',
                                  'suspendedUids', 'slowModeSeconds',
                                  'latestVersionCode', 'minRequiredVersionCode', 'updateWarningMessage', 'updateUrl',
                                  'appKillSwitch', 'killSwitchMessage',

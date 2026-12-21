@@ -69,26 +69,46 @@ import com.example.ui.theme.LocalElziColors
 fun NewChatAndGroupSheet(
     directoryState: UiState<List<DirectoryProfile>>,
     currentUserId: String,
+    matchedContactsOnElzi: List<com.example.data.MatchedElziContact> = emptyList(),
+    contactsToInvite: List<com.example.data.DeviceContact> = emptyList(),
+    isSyncingContacts: Boolean = false,
+    hasSyncedContacts: Boolean = false,
+    allowContactDiscovery: Boolean = true,
+    senderHandle: String? = null,
+    officialDownloadUrl: String? = null,
+    onSyncContacts: () -> Unit = {},
     onStartDirectChat: (DirectoryProfile) -> Unit,
     onCreateGroup: (groupName: String, groupColor: Int, members: List<DirectoryProfile>) -> Unit,
     onInviteFriends: () -> Unit,
+    onInviteContactWithApp: (com.example.data.DeviceContact) -> Unit = {},
+    onInviteContactSms: (com.example.data.DeviceContact) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
-    var mode by remember { mutableIntStateOf(0) } // 0 = Direct Chat, 1 = New Group
+    var mode by remember { mutableIntStateOf(0) } // 0 = Contacts, 1 = Public, 2 = New Group
     var search by remember { mutableStateOf("") }
     var groupName by remember { mutableStateOf("") }
     var groupColor by remember { mutableIntStateOf(0) }
     val selectedMemberUids = remember { mutableStateListOf<String>() }
 
-    val profiles = (directoryState as? UiState.Success)?.data.orEmpty()
-    val filtered = remember(profiles, search, mode) {
+    val publicProfiles = (directoryState as? UiState.Success)?.data.orEmpty()
+    // For New Group, combine public directory + matched private contacts (deduplicated)
+    val groupCandidates = remember(publicProfiles, matchedContactsOnElzi, currentUserId) {
+        val byUid = LinkedHashMap<String, DirectoryProfile>()
+        matchedContactsOnElzi.forEach { m ->
+            if (m.profile.userId != currentUserId) byUid[m.profile.userId] = m.profile
+        }
+        publicProfiles.forEach { p ->
+            if (p.userId != currentUserId) byUid.putIfAbsent(p.userId, p)
+        }
+        byUid.values.sortedBy { it.displayName.lowercase() }
+    }
+    val filtered = remember(publicProfiles, groupCandidates, search, mode) {
         val q = search.trim().lowercase()
-        profiles.filter { p ->
-            val matchesMode = if (mode == 1) p.userId != currentUserId else true
-            val matchesQuery = q.isEmpty() ||
+        val source = if (mode == 2) groupCandidates else publicProfiles
+        source.filter { p ->
+            q.isEmpty() ||
                 p.displayName.lowercase().contains(q) ||
                 p.handle.lowercase().contains(q)
-            matchesMode && matchesQuery
         }
     }
 
@@ -104,7 +124,11 @@ fun NewChatAndGroupSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = if (mode == 0) "New chat" else "New group",
+                text = when (mode) {
+                    0 -> "Contacts"
+                    1 -> "Public people"
+                    else -> "New group"
+                },
                 style = MaterialTheme.typography.titleLarge,
             )
 
@@ -112,20 +136,30 @@ fun NewChatAndGroupSheet(
                 SegmentedButton(
                     selected = mode == 0,
                     onClick = { mode = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
+                    modifier = Modifier.testTag("new_chat_tab_contacts"),
                 ) {
-                    Text("Direct")
+                    Text("Contacts", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 SegmentedButton(
                     selected = mode == 1,
                     onClick = { mode = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
+                    modifier = Modifier.testTag("new_chat_tab_public"),
                 ) {
-                    Text("New group")
+                    Text("Public", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                SegmentedButton(
+                    selected = mode == 2,
+                    onClick = { mode = 2 },
+                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+                    modifier = Modifier.testTag("new_chat_tab_group"),
+                ) {
+                    Text("Group", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
-            if (mode == 1) {
+            if (mode == 2) {
                 OutlinedTextField(
                     value = groupName,
                     onValueChange = { if (it.length <= 60) groupName = it },
@@ -165,14 +199,39 @@ fun NewChatAndGroupSheet(
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search name or @username…") },
+                placeholder = {
+                    Text(
+                        if (mode == 0) "Search contacts or phone numbers…"
+                        else "Search name or @username…"
+                    )
+                },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("new_chat_search_input"),
                 shape = RoundedCornerShape(14.dp),
             )
 
-            if (filtered.isEmpty()) {
+            if (mode == 0) {
+                DeviceContactsDiscoveryPane(
+                    searchQuery = search,
+                    matchedContacts = matchedContactsOnElzi,
+                    contactsToInvite = contactsToInvite,
+                    isSyncing = isSyncingContacts,
+                    hasSynced = hasSyncedContacts,
+                    allowContactDiscovery = allowContactDiscovery,
+                    senderHandle = senderHandle,
+                    officialDownloadUrl = officialDownloadUrl,
+                    onSyncContacts = onSyncContacts,
+                    onStartDirectChat = { peer ->
+                        onStartDirectChat(peer)
+                        onDismiss()
+                    },
+                    onInviteContactWithApp = onInviteContactWithApp,
+                    onInviteContactSms = onInviteContactSms,
+                )
+            } else if (filtered.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
@@ -184,11 +243,11 @@ fun NewChatAndGroupSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "No friends found yet",
+                            text = "No public accounts found",
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
-                            text = "Share Elzi with your friends—once they sign in with Google, they appear here automatically.",
+                            text = "Private accounts are hidden from Public People and only appear in Contacts when you have their phone number.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -201,7 +260,7 @@ fun NewChatAndGroupSheet(
                         ) {
                             Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Invite friends")
+                            Text("Share Elzi app")
                         }
                     }
                 }
@@ -219,7 +278,7 @@ fun NewChatAndGroupSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    if (mode == 0) {
+                                    if (mode == 1) {
                                         onStartDirectChat(profile)
                                         onDismiss()
                                     } else {
@@ -255,7 +314,7 @@ fun NewChatAndGroupSheet(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                if (mode == 1) {
+                                if (mode == 2) {
                                     Checkbox(
                                         checked = isChecked,
                                         onCheckedChange = { checked ->
@@ -277,10 +336,10 @@ fun NewChatAndGroupSheet(
                 }
             }
 
-            if (mode == 1) {
+            if (mode == 2) {
                 Button(
                     onClick = {
-                        val chosen = profiles.filter { it.userId in selectedMemberUids }
+                        val chosen = groupCandidates.filter { it.userId in selectedMemberUids }
                         onCreateGroup(groupName, groupColor, chosen)
                         onDismiss()
                     },
@@ -295,18 +354,21 @@ fun NewChatAndGroupSheet(
                     Spacer(Modifier.width(8.dp))
                     Text("Create group (${selectedMemberUids.size + 1})")
                 }
-            } else if (filtered.isNotEmpty()) {
+            } else {
                 OutlinedButton(
                     onClick = {
                         onInviteFriends()
                         onDismiss()
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("share_elzi_app_button"),
                     shape = RoundedCornerShape(22.dp),
                 ) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Invite friends to Elzi")
+                    Text("Share Elzi App & Invite Link")
                 }
             }
             Spacer(Modifier.height(8.dp))

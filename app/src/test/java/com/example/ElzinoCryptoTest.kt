@@ -1141,6 +1141,10 @@ class ElziCryptoTest {
             "val recordingAmplitudes: StateFlow",
             "val voicePlaybackProgress: StateFlow",
             "val activeVoicePlayback: StateFlow",
+            "val matchedContactsOnElzi: StateFlow",
+            "val contactsToInvite: StateFlow",
+            "val isSyncingContacts: StateFlow",
+            "val hasSyncedContacts: StateFlow",
         ).forEach { decl ->
             val declIdx = source.indexOf(decl)
             assertTrue("Missing $decl in ElzinoViewModel.kt", declIdx > 0)
@@ -1184,9 +1188,52 @@ class ElziCryptoTest {
         val defaults = PlatformConfig()
         assertTrue(defaults.allowVoiceNotes)
         assertTrue(defaults.allowMediaUploads)
-        val restricted = defaults.copy(allowVoiceNotes = false, allowMediaUploads = false)
+        assertTrue(defaults.allowContactDiscovery)
+        val restricted = defaults.copy(
+            allowVoiceNotes = false,
+            allowMediaUploads = false,
+            allowContactDiscovery = false,
+        )
         assertFalse(restricted.allowVoiceNotes)
         assertFalse(restricted.allowMediaUploads)
+        assertFalse(restricted.allowContactDiscovery)
+    }
+
+    @Test
+    fun `phone normalization, deterministic SHA-256 hashing across formats, masking, and invite copy work cleanly`() {
+        val e164 = com.example.data.PhoneContactsManager.normalizePhoneNumber("+1 (555) 123-4567")
+        val local = com.example.data.PhoneContactsManager.normalizePhoneNumber("555.123.4567")
+        val intl00 = com.example.data.PhoneContactsManager.normalizePhoneNumber("001 555 123 4567")
+
+        assertEquals("+15551234567", e164)
+        assertEquals("5551234567", local)
+        assertEquals("+15551234567", intl00)
+        assertEquals("", com.example.data.PhoneContactsManager.normalizePhoneNumber("123"))
+
+        val fullHashA = com.example.data.PhoneContactsManager.computeFullPhoneHash(e164)!!
+        val fullHashIntl = com.example.data.PhoneContactsManager.computeFullPhoneHash(intl00)!!
+        assertEquals(64, fullHashA.length)
+        assertEquals(fullHashA, fullHashIntl)
+
+        // Short 10-digit hash matches regardless of whether country code was saved
+        val shortHashE164 = com.example.data.PhoneContactsManager.computeShortPhoneHash(e164)!!
+        val shortHashLocal = com.example.data.PhoneContactsManager.computeShortPhoneHash(local)!!
+        assertEquals(64, shortHashE164.length)
+        assertEquals(shortHashE164, shortHashLocal)
+        assertNotEquals(fullHashA, shortHashE164)
+
+        val masked = com.example.data.PhoneContactsManager.maskPhoneForDisplay(e164)
+        assertTrue(masked.endsWith("4567"))
+        assertFalse(masked.contains("123"))
+
+        val inviteWithLink = com.example.data.PhoneContactsManager.buildInviteText(
+            contactName = "Jordan Lee",
+            senderHandle = "elzi_star",
+            downloadUrl = "https://elzi.manisoft.app/download",
+        )
+        assertTrue(inviteWithLink.contains("Hey Jordan!"))
+        assertTrue(inviteWithLink.contains("@elzi_star"))
+        assertTrue(inviteWithLink.contains("https://elzi.manisoft.app/download"))
     }
 
     @Test
@@ -1195,20 +1242,63 @@ class ElziCryptoTest {
         val convertMethod = mapperClass.getMethod("convertToPlainJavaTypes", Any::class.java)
 
         val models = listOf<Any>(
-            com.example.data.UserAccount(),
+            com.example.data.UserAccount(
+                phoneNumber = "+15551234567",
+                privacyPromptDone = true,
+                blockedUids = listOf("uid_spam_1", "uid_spam_2"),
+                silenceUnknownCallers = true,
+            ),
             com.example.data.StarredMessage(),
-            com.example.data.DirectoryProfile(),
+            com.example.data.DirectoryProfile(phoneHash = "a".repeat(64), phoneShortHash = "b".repeat(64)),
+            com.example.data.PhoneDirectoryEntry(userId = "u1", displayName = "Alice", handle = "alice"),
             com.example.data.ChatThread(
                 chatType = "group",
                 adminOnlyPosting = true,
                 groupSlowModeSeconds = 15L,
             ),
-            com.example.data.EncryptedMessage(),
-            com.example.data.StatusUpdate(),
+            com.example.data.EncryptedMessage(
+                messageType = "video",
+                mediaChunkCount = 3L,
+                mediaSizeBytes = 1_200_000L,
+            ),
+            com.example.data.EncryptedVideoChunk(
+                chatId = "dm_u1_u2",
+                messageId = "msg_1",
+                senderUid = "u1",
+                participantUids = listOf("u1", "u2"),
+                chunkIndex = 0L,
+                ciphertext = "AAAA",
+                iv = "BBBB",
+            ),
+            com.example.data.StatusUpdate(
+                userId = "u1",
+                authorName = "Alice",
+                statusType = "video",
+                text = "Live video story",
+                videoDurationSec = 24L,
+                videoChunkCount = 2L,
+                videoMimeType = "video/mp4",
+                videoSizeBytes = 740_000L,
+                reactions = mapOf("u2" to "❤️", "u3" to "🔥"),
+                durationHours = 48L,
+                fontStyle = "bold",
+                audience = "contacts",
+            ),
+            com.example.data.StatusVideoChunk(
+                chunkIndex = 0L,
+                dataBase64 = "AAAA",
+                ownerUid = "u1",
+            ),
             com.example.data.CallSession(),
             com.example.data.CallMediaPacket(),
             com.example.data.UserReport(),
-            PlatformConfig(),
+            PlatformConfig(
+                enforceAntiSpamShield = true,
+                allowVideoStories = true,
+                maxVideoStorySeconds = 60L,
+                allowVideoMessages = true,
+                maxVideoMessageSeconds = 60L,
+            ),
             AdminAuditEvent(),
         )
         models.forEach { model ->
@@ -1216,7 +1306,219 @@ class ElziCryptoTest {
             assertTrue("Expected map output for ${model::class.simpleName}", mapped is Map<*, *>)
         }
     }
+
+    @Test
+    fun `StatusUpdate custom TTL, reactionCounts, fontStyle, audience, and MutedStoriesStore work reliably`() {
+        val baseTs = com.google.firebase.Timestamp(1_700_000_000L, 0)
+        val story48 = com.example.data.StatusUpdate(
+            id = "st_48",
+            userId = "alice",
+            authorName = "Alice",
+            text = "Road trip!",
+            reactions = mapOf("bob" to "🔥", "carol" to "🔥", "dave" to "❤️"),
+            durationHours = 48L,
+            fontStyle = "mono",
+            audience = "contacts",
+            createdAt = baseTs,
+        )
+        assertEquals(48L, story48.effectiveDurationHours)
+        assertEquals(baseTs.toDate().time + 48L * 3_600_000L, story48.expiresAtMs)
+        assertEquals(3, story48.totalReactions)
+        assertEquals(2, story48.reactionCounts["🔥"])
+        assertEquals(1, story48.reactionCounts["❤️"])
+        assertEquals("mono", story48.effectiveFontStyle)
+        assertEquals("contacts", story48.effectiveAudience)
+
+        val fallbackStory = com.example.data.StatusUpdate(
+            durationHours = 999L,
+            fontStyle = "unknown",
+            audience = "everyone",
+        )
+        assertEquals(24L, fallbackStory.effectiveDurationHours)
+        assertEquals("classic", fallbackStory.effectiveFontStyle)
+        assertEquals("public", fallbackStory.effectiveAudience)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.data.MutedStoriesStore.clearAll(context)
+        assertFalse(com.example.data.MutedStoriesStore.isMuted("noisy_uid"))
+        assertTrue(com.example.data.MutedStoriesStore.toggleMute(context, "noisy_uid"))
+        assertTrue(com.example.data.MutedStoriesStore.isMuted("noisy_uid"))
+        com.example.data.MutedStoriesStore.init(context)
+        assertTrue(com.example.data.MutedStoriesStore.isMuted("noisy_uid"))
+        assertFalse(com.example.data.MutedStoriesStore.toggleMute(context, "noisy_uid"))
+        assertFalse(com.example.data.MutedStoriesStore.isMuted("noisy_uid"))
+    }
+
+    @Test
+    fun `contact blocking and Stranger Call Shield accurately suppress spam while preserving known and outgoing calls`() {
+        val incomingFromBlocked = com.example.data.CallSession(
+            id = "call_1",
+            callerUid = "spammer_uid",
+            calleeUid = "me_uid",
+            callerName = "Spammer",
+            calleeName = "Me",
+            status = "ringing",
+        )
+        assertTrue(
+            com.example.data.shouldSuppressIncomingCall(
+                call = incomingFromBlocked,
+                currentUserId = "me_uid",
+                blockedUids = setOf("spammer_uid"),
+                silenceUnknownCallers = false,
+                knownContactUids = setOf("spammer_uid"),
+            )
+        )
+
+        val incomingFromStranger = incomingFromBlocked.copy(id = "call_2", callerUid = "stranger_uid", callerName = "Unknown")
+        // Allowed when Stranger Call Shield is OFF
+        assertFalse(
+            com.example.data.shouldSuppressIncomingCall(
+                call = incomingFromStranger,
+                currentUserId = "me_uid",
+                blockedUids = emptySet(),
+                silenceUnknownCallers = false,
+                knownContactUids = setOf("friend_uid"),
+            )
+        )
+        // Suppressed when Stranger Call Shield is ON
+        assertTrue(
+            com.example.data.shouldSuppressIncomingCall(
+                call = incomingFromStranger,
+                currentUserId = "me_uid",
+                blockedUids = emptySet(),
+                silenceUnknownCallers = true,
+                knownContactUids = setOf("friend_uid"),
+            )
+        )
+
+        // Known contact is allowed even when Stranger Call Shield is ON
+        val incomingFromFriend = incomingFromStranger.copy(id = "call_3", callerUid = "friend_uid", callerName = "Alice")
+        assertFalse(
+            com.example.data.shouldSuppressIncomingCall(
+                call = incomingFromFriend,
+                currentUserId = "me_uid",
+                blockedUids = emptySet(),
+                silenceUnknownCallers = true,
+                knownContactUids = setOf("friend_uid"),
+            )
+        )
+
+        // Official Mani$oft admin call is never silenced by Stranger Shield
+        val incomingOfficial = incomingFromStranger.copy(
+            id = "call_4",
+            callerUid = "admin_uid",
+            callerName = OFFICIAL_ADMIN_SENDER,
+        )
+        assertFalse(
+            com.example.data.shouldSuppressIncomingCall(
+                call = incomingOfficial,
+                currentUserId = "me_uid",
+                blockedUids = emptySet(),
+                silenceUnknownCallers = true,
+                knownContactUids = emptySet(),
+            )
+        )
+
+        // Outgoing or already-connected calls are never suppressed
+        val outgoingCall = incomingFromStranger.copy(id = "call_5", callerUid = "me_uid", calleeUid = "stranger_uid")
+        assertFalse(
+            com.example.data.shouldSuppressIncomingCall(
+                call = outgoingCall,
+                currentUserId = "me_uid",
+                blockedUids = setOf("stranger_uid"),
+                silenceUnknownCallers = true,
+                knownContactUids = emptySet(),
+            )
+        )
+        val connectedCall = incomingFromStranger.copy(id = "call_6", status = "connected")
+        assertFalse(
+            com.example.data.shouldSuppressIncomingCall(
+                call = connectedCall,
+                currentUserId = "me_uid",
+                blockedUids = emptySet(),
+                silenceUnknownCallers = true,
+                knownContactUids = emptySet(),
+            )
+        )
+    }
+
+    @Test
+    fun `video story chunk splitter and reassembler round-trip binary MP4 bytes losslessly and clamp clip windows`() {
+        val sampleVideoBytes = ByteArray(1_150_000) { idx -> ((idx * 37 + 11) and 0xFF).toByte() }
+        val chunks = com.example.data.splitBytesIntoBase64Chunks(sampleVideoBytes, rawChunkSize = 480_000)
+        assertEquals(3, chunks.size)
+        assertTrue(chunks.all { it.length <= 700_000 })
+
+        val reassembled = com.example.data.reassembleBase64Chunks(chunks)
+        assertArrayEquals(sampleVideoBytes, reassembled)
+
+        // Long 120s video trimmed from 45s with 30s max -> [45_000, 75_000]
+        val (start1, end1) = com.example.data.computeClampedVideoWindow(
+            startMs = 45_000L,
+            endMs = 120_000L,
+            totalDurationMs = 120_000L,
+            maxDurationSec = 30L,
+        )
+        assertEquals(45_000L, start1)
+        assertEquals(75_000L, end1)
+
+        // Short 12s video with 30s max -> full [0, 12_000]
+        val (start2, end2) = com.example.data.computeClampedVideoWindow(
+            startMs = 0L,
+            endMs = 30_000L,
+            totalDurationMs = 12_000L,
+            maxDurationSec = 30L,
+        )
+        assertEquals(0L, start2)
+        assertEquals(12_000L, end2)
+
+        // PlatformConfig effectiveMaxVideoStorySeconds defaults safely
+        assertEquals(30L, PlatformConfig(maxVideoStorySeconds = 99L).effectiveMaxVideoStorySeconds)
+        assertEquals(60L, PlatformConfig(maxVideoStorySeconds = 60L).effectiveMaxVideoStorySeconds)
+        assertEquals(15L, PlatformConfig(maxVideoStorySeconds = 15L).effectiveMaxVideoStorySeconds)
+    }
+
+    @Test
+    fun `two-phone AES-256-GCM chunked chat video encrypts, decrypts losslessly, rejects tampering, and enforces config caps`() {
+        val phoneA = newManager()
+        val phoneB = newManager()
+        val phoneEve = newManager()
+        val chatId = "dm_alice_bob_video"
+        val keyA = phoneA.deriveChatSessionKey(chatId, listOf("alice", "bob"))
+        val keyB = phoneB.deriveChatSessionKey(chatId, listOf("bob", "alice"))
+        val keyEve = phoneEve.deriveChatSessionKey(chatId, listOf("alice", "eve"))
+
+        // 1.1 MB synthetic MP4 payload sliced into 450 KB raw chunks -> 3 chunks
+        val originalMp4 = ByteArray(1_100_000) { idx -> ((idx * 53 + 7) and 0xFF).toByte() }
+        val rawSlices = com.example.data.splitBytesIntoRawChunks(originalMp4, rawChunkSize = com.example.data.ENCRYPTED_VIDEO_CHUNK_RAW_BYTES)
+        assertEquals(3, rawSlices.size)
+
+        // Encrypt each slice with its own random IV
+        val encryptedChunks = rawSlices.map { slice -> phoneA.encryptBytes(slice, keyA) }
+        assertEquals(3, encryptedChunks.map { it.ivBase64 }.toSet().size) // every chunk uses a unique IV
+        assertTrue(encryptedChunks.all { it.ciphertextBase64.length <= 650_000 })
+
+        // Phone B decrypts all chunks and reassembles byte-for-byte identical MP4
+        val decryptedSlices = encryptedChunks.map { enc ->
+            phoneB.decryptBytes(enc.ciphertextBase64, enc.ivBase64, keyB)!!
+        }
+        val reassembled = com.example.data.reassembleRawChunks(decryptedSlices)
+        assertArrayEquals(originalMp4, reassembled)
+
+        // Outsider / wrong key CANNOT decrypt any chunk
+        assertNull(phoneEve.decryptBytes(encryptedChunks[0].ciphertextBase64, encryptedChunks[0].ivBase64, keyEve))
+
+        // AES-GCM authentication tag rejects even a 1-char tamper in chunk ciphertext
+        val tampered = encryptedChunks[1].ciphertextBase64.let { ct ->
+            val flipped = if (ct[10] == 'A') 'B' else 'A'
+            ct.substring(0, 10) + flipped + ct.substring(11)
+        }
+        assertNull(phoneB.decryptBytes(tampered, encryptedChunks[1].ivBase64, keyB))
+
+        // PlatformConfig effectiveMaxVideoMessageSeconds & BuildConfig versionCode >= 2
+        assertEquals(30L, PlatformConfig(maxVideoMessageSeconds = 77L).effectiveMaxVideoMessageSeconds)
+        assertEquals(60L, PlatformConfig(maxVideoMessageSeconds = 60L).effectiveMaxVideoMessageSeconds)
+        assertEquals(15L, PlatformConfig(maxVideoMessageSeconds = 15L).effectiveMaxVideoMessageSeconds)
+        assertTrue(BuildConfig.VERSION_CODE >= 2)
+    }
 }
-
-
-

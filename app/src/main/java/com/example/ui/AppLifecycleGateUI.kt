@@ -90,7 +90,7 @@ fun OutdatedVersionWarningBanner(
     modifier: Modifier = Modifier,
 ) {
     val customMsg = platformConfig.updateWarningMessage.ifBlank {
-        "A newer version of Elzi (Build #${platformConfig.latestVersionCode}) is available. Update soon to avoid service interruption."
+        "Elzi Build #${platformConfig.latestVersionCode} is ready. Install directly over your current app — do NOT uninstall (your chats & E2EE keys stay intact)."
     }
     val updateUrl = platformConfig.safeHttpsUpdateUrl
     Surface(
@@ -113,7 +113,7 @@ fun OutdatedVersionWarningBanner(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Update Available • Outdated Build (#${BuildConfig.VERSION_CODE})",
+                    text = "In-Place Update Ready • v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE} → #${platformConfig.latestVersionCode})",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
@@ -226,7 +226,7 @@ fun AppBlockedOrKilledScreen(
         }
     } else {
         platformConfig.updateWarningMessage.ifBlank {
-            "Your installed build (v${BuildConfig.VERSION_NAME} • Build #${BuildConfig.VERSION_CODE}) is no longer supported. Please update to Build #${platformConfig.minRequiredVersionCode} or newer to continue using Elzi."
+            "Your installed build (v${BuildConfig.VERSION_NAME} • Build #${BuildConfig.VERSION_CODE}) needs an in-place update to Build #${platformConfig.minRequiredVersionCode}+. Do NOT uninstall Elzi — installing over the current app keeps all chats, E2EE keys, and login intact."
         }
     }
 
@@ -339,7 +339,7 @@ fun AppBlockedOrKilledScreen(
                         ) {
                             Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Download Latest Update", fontWeight = FontWeight.Bold)
+                            Text("Update In-Place (Keep Data)", fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -461,11 +461,25 @@ fun ManisoftVersionAndKillSwitchCard(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Current Installed Build: v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})",
+                            text = "Current Installed Build: v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE}) • In-Place Upgrade Ready",
                             style = MaterialTheme.typography.labelSmall,
                             color = ManisoftBluePalette.SkyCyan,
                         )
                     }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ManisoftBluePalette.OnlineGreen.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ManisoftBluePalette.OnlineGreen.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Zero-Uninstall Updates Enabled: Package ID (com.aistudio.elzino.mxqrvk) and keystore stay locked while Build # increments each release, so Android shows 'Update' without deleting chats or E2EE keys.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ManisoftBluePalette.TextPrimary,
+                        modifier = Modifier.padding(10.dp),
+                    )
                 }
 
                 // Soft Warning Stepper

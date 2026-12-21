@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -350,6 +351,7 @@ fun ChatMediaInfoSheet(
     onOpenTheme: () -> Unit,
     onOpenSafety: () -> Unit,
     onOpenPhoto: (DecryptedMessage) -> Unit,
+    onOpenVideo: (DecryptedMessage) -> Unit = {},
     onSaveFile: (DecryptedMessage) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -357,8 +359,13 @@ fun ChatMediaInfoSheet(
     val elziColors = LocalElziColors.current
     var selectedTab by remember { mutableIntStateOf(0) }
 
-    val photos = remember(messages) {
-        messages.filter { !it.deleted && it.messageType == "image" && it.decryptedMediaBytes != null }.reversed()
+    val mediaItems = remember(messages) {
+        messages.filter {
+            !it.deleted && (
+                (it.messageType == "image" && it.decryptedMediaBytes != null) ||
+                    it.messageType == "video"
+                )
+        }.reversed()
     }
     val docs = remember(messages) {
         messages.filter { !it.deleted && it.messageType == "file" && it.decryptedMediaBytes != null }.reversed()
@@ -509,7 +516,7 @@ fun ChatMediaInfoSheet(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     ChatStatCell(value = "$activeMessagesCount", label = "Messages")
-                    ChatStatCell(value = "${photos.size}", label = "Photos")
+                    ChatStatCell(value = "${mediaItems.size}", label = "Media")
                     ChatStatCell(value = "$voiceCount", label = "Voice")
                     ChatStatCell(value = topEmoji, label = "Top React")
                 }
@@ -527,7 +534,7 @@ fun ChatMediaInfoSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val tabs = listOf(
-                    "Photos (${photos.size})",
+                    "Media (${mediaItems.size})",
                     "Docs (${docs.size})",
                     "Links (${links.size})",
                     "Events & Polls (${pollsAndLists.size})",
@@ -552,22 +559,23 @@ fun ChatMediaInfoSheet(
             ) {
                 when (selectedTab) {
                     0 -> {
-                        if (photos.isEmpty()) {
+                        if (mediaItems.isEmpty()) {
                             HubEmptyState(
                                 icon = Icons.Filled.PhotoLibrary,
-                                text = "No photos shared in this chat yet",
+                                text = "No photos or videos shared in this chat yet",
                             )
                         } else {
-                            val rows = photos.chunked(3)
+                            val rows = mediaItems.chunked(3)
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(rows) { rowItems ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        rowItems.forEach { photoMsg ->
-                                            val bytes = photoMsg.decryptedMediaBytes
-                                            val bmp = remember(photoMsg.id, bytes?.size) {
+                                        rowItems.forEach { mediaMsg ->
+                                            val isVideo = mediaMsg.messageType == "video"
+                                            val bytes = mediaMsg.decryptedMediaBytes
+                                            val bmp = remember(mediaMsg.id, bytes?.size) {
                                                 bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
                                             }
                                             Box(
@@ -575,19 +583,62 @@ fun ChatMediaInfoSheet(
                                                     .weight(1f)
                                                     .aspectRatio(1f)
                                                     .clip(RoundedCornerShape(12.dp))
-                                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                    .background(
+                                                        if (isVideo) Color(0xFF1A1424)
+                                                        else MaterialTheme.colorScheme.surfaceVariant
+                                                    )
                                                     .clickable {
                                                         onDismiss()
-                                                        onOpenPhoto(photoMsg)
+                                                        if (isVideo) onOpenVideo(mediaMsg) else onOpenPhoto(mediaMsg)
                                                     },
                                             ) {
                                                 if (bmp != null) {
                                                     Image(
                                                         bitmap = bmp.asImageBitmap(),
-                                                        contentDescription = photoMsg.plaintext.ifBlank { "Shared photo" },
+                                                        contentDescription = mediaMsg.plaintext.ifBlank {
+                                                            if (isVideo) "Shared encrypted video" else "Shared photo"
+                                                        },
                                                         contentScale = ContentScale.Crop,
                                                         modifier = Modifier.matchParentSize(),
                                                     )
+                                                }
+                                                if (isVideo) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .matchParentSize()
+                                                            .background(Color.Black.copy(alpha = 0.28f)),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = Color.Black.copy(alpha = 0.65f),
+                                                            modifier = Modifier.size(34.dp),
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Icon(
+                                                                    imageVector = Icons.Filled.PlayArrow,
+                                                                    contentDescription = "Play encrypted video",
+                                                                    tint = Color.White,
+                                                                    modifier = Modifier.size(20.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = Color.Black.copy(alpha = 0.72f),
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomStart)
+                                                            .padding(5.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = "${mediaMsg.mediaDurationSec.coerceAtLeast(1)}s",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Color.White,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }

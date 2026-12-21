@@ -1,8 +1,8 @@
 package com.example.ui
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,63 +21,93 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.RemoveRedEye
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.draw.shadow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AuthorStoryReel
 import com.example.data.DirectoryProfile
+import com.example.data.MutedStoriesStore
+import com.example.data.OFFICIAL_ADMIN_SENDER
 import com.example.data.StatusUpdate
 import com.example.data.UiState
+import com.example.data.VideoStoryMetadata
 import com.example.ui.theme.AvatarPalette
 import com.example.ui.theme.LocalElziColors
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.min
+import kotlin.math.roundToLong
+
+private data class PendingStoryMedia(
+    val uri: Uri,
+    val isVideo: Boolean,
+)
+
+private fun formatClipTimestamp(ms: Long): String {
+    val totalSec = (ms / 1_000L).coerceAtLeast(0L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return "$mins:${secs.toString().padStart(2, '0')}"
+}
 
 @Composable
 fun UpdatesScreen(
@@ -84,24 +115,51 @@ fun UpdatesScreen(
     ownProfile: DirectoryProfile?,
     currentUserId: String,
     isUploading: Boolean,
-    onPostTextStatus: (text: String, bgColorIndex: Int) -> Unit,
-    onPostImageStatus: (uri: Uri, caption: String) -> Unit,
+    knownProfiles: List<DirectoryProfile> = emptyList(),
+    allowVideoStories: Boolean = true,
+    maxVideoStorySeconds: Long = 30L,
+    onPostTextStatus: (text: String, bgColorIndex: Int, durationHours: Long, fontStyle: String, audience: String) -> Unit,
+    onPostImageStatus: (uri: Uri, caption: String, durationHours: Long, audience: String) -> Unit,
+    onInspectVideo: suspend (Uri) -> Result<VideoStoryMetadata> = { Result.failure(UnsupportedOperationException()) },
+    onPostVideoStatus: (uri: Uri, caption: String, startMs: Long, endMs: Long, durationHours: Long, audience: String) -> Unit = { _, _, _, _, _, _ -> },
+    onResolveStatusVideoFile: suspend (StatusUpdate) -> File? = { null },
     onMarkStatusViewed: (StatusUpdate) -> Unit,
+    onToggleStatusReaction: (StatusUpdate, String) -> Unit = { _, _ -> },
+    onReplyToStatus: (StatusUpdate, String) -> Unit = { _, _ -> },
     onDeleteStatus: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val elziColors = LocalElziColors.current
-    var showTextComposer by remember { mutableStateOf(false) }
-    var pendingImageUri by remember { mutableStateOf<Uri?>(null) }
-    var viewingStatus by remember { mutableStateOf<StatusUpdate?>(null) }
+    val mutedAuthorIds by MutedStoriesStore.mutedAuthorIds.collectAsStateWithLifecycle()
 
-    val statusPhotoPicker = rememberLauncherForActivityResult(
+    var showTextComposer by remember { mutableStateOf(false) }
+    var pendingMedia by remember { mutableStateOf<PendingStoryMedia?>(null) }
+    var viewingReelAuthorId by remember { mutableStateOf<String?>(null) }
+    var viewingInitialIndex by remember { mutableIntStateOf(0) }
+    var showMutedSection by remember { mutableStateOf(false) }
+
+    val statusMediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            pendingImageUri = uri
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val isVideo = mime.startsWith("video/", ignoreCase = true) ||
+                uri.toString().contains("/video/", ignoreCase = true)
+            pendingMedia = PendingStoryMedia(uri = uri, isVideo = isVideo)
         }
     }
+
+    val launchMediaPicker: () -> Unit = {
+        val visualType = if (allowVideoStories) {
+            ActivityResultContracts.PickVisualMedia.ImageAndVideo
+        } else {
+            ActivityResultContracts.PickVisualMedia.ImageOnly
+        }
+        statusMediaPicker.launch(PickVisualMediaRequest(visualType))
+    }
+
+    val knownUidSet = remember(knownProfiles) { knownProfiles.map { it.userId }.toSet() }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -110,6 +168,7 @@ fun UpdatesScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     text = "Updates",
@@ -117,6 +176,18 @@ fun UpdatesScreen(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                ) {
+                    Text(
+                        text = "6h • 24h • 48h Stories",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
             }
 
             when (statusesState) {
@@ -133,22 +204,198 @@ fun UpdatesScreen(
                 }
 
                 is UiState.Success -> {
-                    val myStatuses = statusesState.data.filter { it.userId == currentUserId }
-                    val contactStatuses = statusesState.data.filter { it.userId != currentUserId }
+                    val allActive = statusesState.data
+                    val myStories = remember(allActive, currentUserId) {
+                        allActive.filter { it.userId == currentUserId }.sortedBy { it.createdAtMs }
+                    }
+
+                    val myReel = remember(myStories, ownProfile, currentUserId) {
+                        if (myStories.isEmpty()) null
+                        else AuthorStoryReel(
+                            userId = currentUserId,
+                            authorName = ownProfile?.displayName ?: myStories.last().authorName,
+                            authorColor = ownProfile?.avatarColor?.toInt() ?: myStories.last().authorColor.toInt(),
+                            stories = myStories,
+                            hasUnviewed = false,
+                            latestCreatedAtMs = myStories.maxOf { it.createdAtMs },
+                            isOfficial = false,
+                            isMuted = false,
+                        )
+                    }
+
+                    val groupedContactReels = remember(allActive, currentUserId, mutedAuthorIds, knownUidSet) {
+                        allActive
+                            .filter { it.userId != currentUserId }
+                            .filter { st ->
+                                st.effectiveAudience != "contacts" ||
+                                    st.authorName == OFFICIAL_ADMIN_SENDER ||
+                                    st.userId in knownUidSet
+                            }
+                            .groupBy { it.userId }
+                            .map { (authorUid, list) ->
+                                val chronological = list.sortedBy { it.createdAtMs }
+                                val latest = chronological.last()
+                                val hasUnviewed = chronological.any { currentUserId !in it.viewerUids }
+                                val isOfficial = chronological.any { it.authorName == OFFICIAL_ADMIN_SENDER }
+                                AuthorStoryReel(
+                                    userId = authorUid,
+                                    authorName = latest.authorName,
+                                    authorColor = latest.authorColor.toInt(),
+                                    stories = chronological,
+                                    hasUnviewed = hasUnviewed,
+                                    latestCreatedAtMs = latest.createdAtMs,
+                                    isOfficial = isOfficial,
+                                    isMuted = authorUid in mutedAuthorIds && !isOfficial,
+                                )
+                            }
+                            .sortedWith(
+                                compareByDescending<AuthorStoryReel> { it.isOfficial }
+                                    .thenByDescending { it.hasUnviewed }
+                                    .thenByDescending { it.latestCreatedAtMs }
+                            )
+                    }
+
+                    val unmutedReels = remember(groupedContactReels) { groupedContactReels.filterNot { it.isMuted } }
+                    val recentReels = remember(unmutedReels) { unmutedReels.filter { it.hasUnviewed || it.isOfficial } }
+                    val viewedReels = remember(unmutedReels) { unmutedReels.filter { !it.hasUnviewed && !it.isOfficial } }
+                    val mutedReels = remember(groupedContactReels) { groupedContactReels.filter { it.isMuted } }
+
+                    // Resolve currently open reel live so reactions/views update in real time inside viewer!
+                    val openReel = remember(viewingReelAuthorId, myReel, groupedContactReels) {
+                        when (val id = viewingReelAuthorId) {
+                            null -> null
+                            currentUserId -> myReel
+                            else -> groupedContactReels.firstOrNull { it.userId == id }
+                        }
+                    }
+
+                    if (openReel != null) {
+                        StoryReelViewerDialog(
+                            reel = openReel,
+                            initialStoryIndex = viewingInitialIndex,
+                            currentUserId = currentUserId,
+                            knownProfiles = knownProfiles,
+                            onResolveVideoFile = onResolveStatusVideoFile,
+                            onMarkViewed = onMarkStatusViewed,
+                            onToggleReaction = onToggleStatusReaction,
+                            onReplyToStory = onReplyToStatus,
+                            onDelete = onDeleteStatus,
+                            onDismiss = { viewingReelAuthorId = null },
+                        )
+                    }
 
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 104.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        // Horizontal Quick Story Ring Strip (when reels exist)
+                        if (unmutedReels.isNotEmpty() || myReel != null) {
+                            item(key = "quick_story_strip") {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    contentPadding = PaddingValues(vertical = 4.dp),
+                                ) {
+                                    item(key = "strip_me") {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .width(68.dp)
+                                                .clickable {
+                                                    if (myReel != null) {
+                                                        viewingInitialIndex = 0
+                                                        viewingReelAuthorId = currentUserId
+                                                    } else {
+                                                        showTextComposer = true
+                                                    }
+                                                }
+                                                .testTag("story_strip_my_status"),
+                                        ) {
+                                            Box {
+                                                SegmentedStoryRing(
+                                                    name = ownProfile?.displayName ?: "Me",
+                                                    colorIndex = ownProfile?.avatarColor?.toInt() ?: 0,
+                                                    stories = myStories,
+                                                    currentUserId = currentUserId,
+                                                    ringSize = 60.dp,
+                                                    avatarSize = 48.dp,
+                                                )
+                                                if (myStories.isEmpty()) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(20.dp)
+                                                            .align(Alignment.BottomEnd)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.primary),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Add,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = "My Story",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+
+                                    items(unmutedReels, key = { "strip_${it.userId}" }) { reel ->
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .width(68.dp)
+                                                .clickable {
+                                                    val firstUnviewedIdx = reel.stories.indexOfFirst {
+                                                        currentUserId !in it.viewerUids
+                                                    }.takeIf { it >= 0 } ?: 0
+                                                    viewingInitialIndex = firstUnviewedIdx
+                                                    viewingReelAuthorId = reel.userId
+                                                }
+                                                .testTag("story_strip_${reel.userId}"),
+                                        ) {
+                                            SegmentedStoryRing(
+                                                name = reel.authorName,
+                                                colorIndex = reel.authorColor,
+                                                stories = reel.stories,
+                                                currentUserId = currentUserId,
+                                                isOfficial = reel.isOfficial,
+                                                ringSize = 60.dp,
+                                                avatarSize = 48.dp,
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = if (reel.isOfficial) "Elzi Official" else reel.authorName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (reel.hasUnviewed || reel.isOfficial) FontWeight.Bold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // My Status Card
                         item(key = "my_status_header") {
+                            val totalMyViews = myStories.sumOf { it.viewerUids.size }
+                            val totalMyReacts = myStories.sumOf { it.totalReactions }
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        if (myStatuses.isNotEmpty()) {
-                                            viewingStatus = myStatuses.first()
+                                        if (myStories.isNotEmpty()) {
+                                            viewingInitialIndex = 0
+                                            viewingReelAuthorId = currentUserId
                                         } else {
                                             showTextComposer = true
                                         }
@@ -163,42 +410,13 @@ fun UpdatesScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Box {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(56.dp)
-                                                .clip(CircleShape)
-                                                .then(
-                                                    if (myStatuses.isNotEmpty()) {
-                                                        Modifier.border(
-                                                            width = 2.8.dp,
-                                                            brush = Brush.sweepGradient(
-                                                                listOf(
-                                                                    elziColors.storyRingStart,
-                                                                    elziColors.storyRingMid,
-                                                                    elziColors.storyRingEnd,
-                                                                    elziColors.storyRingStart,
-                                                                )
-                                                            ),
-                                                            shape = CircleShape,
-                                                        )
-                                                    } else {
-                                                        Modifier.border(
-                                                            width = 2.dp,
-                                                            color = MaterialTheme.colorScheme.outline,
-                                                            shape = CircleShape,
-                                                        )
-                                                    }
-                                                )
-                                                .padding(3.5.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            MonogramAvatar(
-                                                name = ownProfile?.displayName ?: "Elzi",
-                                                colorIndex = ownProfile?.avatarColor?.toInt() ?: 0,
-                                                size = 46.dp,
-                                            )
-                                        }
-                                        if (myStatuses.isEmpty()) {
+                                        SegmentedStoryRing(
+                                            name = ownProfile?.displayName ?: "Elzi",
+                                            colorIndex = ownProfile?.avatarColor?.toInt() ?: 0,
+                                            stories = myStories,
+                                            currentUserId = currentUserId,
+                                        )
+                                        if (myStories.isEmpty()) {
                                             Box(
                                                 modifier = Modifier
                                                     .size(20.dp)
@@ -221,57 +439,60 @@ fun UpdatesScreen(
                                         Text(
                                             text = "My Status",
                                             style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
                                         )
                                         Text(
-                                            text = if (myStatuses.isEmpty()) {
-                                                "Tap to share a 24-hour text or photo update"
+                                            text = if (myStories.isEmpty()) {
+                                                if (allowVideoStories) {
+                                                    "Tap to share a photo, video, or text story"
+                                                } else {
+                                                    "Tap to share a 6h, 24h, or 48h text or photo story"
+                                                }
                                             } else {
-                                                "${myStatuses.size} active update(s) • ${myStatuses.first().viewerUids.size} view(s)"
+                                                buildString {
+                                                    append("${myStories.size} active")
+                                                    append(" • $totalMyViews view(s)")
+                                                    if (totalMyReacts > 0) append(" • $totalMyReacts reaction(s)")
+                                                }
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = launchMediaPicker,
+                                        modifier = Modifier.testTag("my_status_add_media_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (allowVideoStories) Icons.Filled.Videocam else Icons.Filled.PhotoCamera,
+                                            contentDescription = if (allowVideoStories) "Post photo or video status" else "Post photo status",
+                                            tint = MaterialTheme.colorScheme.primary,
                                         )
                                     }
                                 }
                             }
                         }
 
-                        if (myStatuses.size > 1) {
-                            item {
-                                Text(
-                                    text = "Your Active Updates",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(top = 6.dp, start = 4.dp),
-                                )
-                            }
-                            items(myStatuses, key = { it.id }) { st ->
-                                StatusRow(
-                                    status = st,
-                                    viewed = true,
-                                    onClick = { viewingStatus = st },
-                                )
-                            }
-                        }
-
-                        item {
+                        // Recent Unviewed Reels
+                        item(key = "recent_header") {
                             Text(
                                 text = "Recent Updates",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(top = 8.dp, start = 4.dp),
                             )
                         }
 
-                        if (contactStatuses.isEmpty()) {
-                            item {
+                        if (recentReels.isEmpty() && viewedReels.isEmpty()) {
+                            item(key = "no_updates") {
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(18.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 ) {
                                     Text(
-                                        text = "No recent updates from contacts.",
+                                        text = "No recent updates from contacts yet. Share a story with the buttons below!",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(18.dp),
@@ -279,16 +500,99 @@ fun UpdatesScreen(
                                 }
                             }
                         } else {
-                            items(contactStatuses, key = { it.id }) { status ->
-                                val viewed = currentUserId in status.viewerUids
-                                StatusRow(
-                                    status = status,
-                                    viewed = viewed,
+                            if (recentReels.isEmpty()) {
+                                item(key = "all_caught_up") {
+                                    Text(
+                                        text = "You're all caught up on recent stories.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                    )
+                                }
+                            } else {
+                                items(recentReels, key = { "recent_${it.userId}" }) { reel ->
+                                    AuthorReelRow(
+                                        reel = reel,
+                                        currentUserId = currentUserId,
+                                        onClick = {
+                                            val firstUnviewedIdx = reel.stories.indexOfFirst {
+                                                currentUserId !in it.viewerUids
+                                            }.takeIf { it >= 0 } ?: 0
+                                            viewingInitialIndex = firstUnviewedIdx
+                                            viewingReelAuthorId = reel.userId
+                                        },
+                                        onToggleMute = {
+                                            MutedStoriesStore.toggleMute(context, reel.userId)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Viewed Updates
+                        if (viewedReels.isNotEmpty()) {
+                            item(key = "viewed_header") {
+                                Text(
+                                    text = "Viewed Updates (${viewedReels.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 10.dp, start = 4.dp),
+                                )
+                            }
+                            items(viewedReels, key = { "viewed_${it.userId}" }) { reel ->
+                                AuthorReelRow(
+                                    reel = reel,
+                                    currentUserId = currentUserId,
                                     onClick = {
-                                        onMarkStatusViewed(status)
-                                        viewingStatus = status
+                                        viewingInitialIndex = 0
+                                        viewingReelAuthorId = reel.userId
+                                    },
+                                    onToggleMute = {
+                                        MutedStoriesStore.toggleMute(context, reel.userId)
                                     },
                                 )
+                            }
+                        }
+
+                        // Collapsible Muted Updates
+                        if (mutedReels.isNotEmpty()) {
+                            item(key = "muted_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { showMutedSection = !showMutedSection }
+                                        .padding(horizontal = 6.dp, vertical = 8.dp)
+                                        .testTag("muted_stories_toggle"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "Muted Updates (${mutedReels.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Icon(
+                                        imageVector = if (showMutedSection) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                        contentDescription = "Toggle muted updates",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (showMutedSection) {
+                                items(mutedReels, key = { "muted_${it.userId}" }) { reel ->
+                                    AuthorReelRow(
+                                        reel = reel,
+                                        currentUserId = currentUserId,
+                                        onClick = {
+                                            viewingInitialIndex = 0
+                                            viewingReelAuthorId = reel.userId
+                                        },
+                                        onToggleMute = {
+                                            MutedStoriesStore.toggleMute(context, reel.userId)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -296,7 +600,7 @@ fun UpdatesScreen(
             }
         }
 
-        // Stacked Status Composer FABs (Text + Photo, just like WhatsApp)
+        // Stacked Status Composer FABs (Text + Photo)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -322,11 +626,7 @@ fun UpdatesScreen(
                             listOf(elziColors.pinkGradientStart, elziColors.pinkGradientEnd)
                         )
                     )
-                    .clickable {
-                        statusPhotoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    }
+                    .clickable(onClick = launchMediaPicker)
                     .testTag("new_photo_status_fab"),
                 contentAlignment = Alignment.Center,
             ) {
@@ -337,143 +637,161 @@ fun UpdatesScreen(
                         strokeWidth = 2.dp,
                     )
                 } else {
-                    Icon(Icons.Filled.PhotoCamera, contentDescription = "Post photo status", tint = Color.White)
+                    Icon(
+                        imageVector = Icons.Filled.PhotoCamera,
+                        contentDescription = if (allowVideoStories) "Post photo or video status" else "Post photo status",
+                        tint = Color.White,
+                    )
                 }
             }
         }
     }
 
-    // Text Status Composer Dialog
+    // Upgraded Text Status Composer Dialog (Font Style + Custom 6h/24h/48h TTL + Audience)
     if (showTextComposer) {
         TextStatusComposerDialog(
             onDismiss = { showTextComposer = false },
-            onPost = { text, colorIdx ->
-                onPostTextStatus(text, colorIdx)
+            onPost = { text, colorIdx, durationHours, fontStyle, audience ->
+                onPostTextStatus(text, colorIdx, durationHours, fontStyle, audience)
                 showTextComposer = false
-            }
+            },
         )
     }
 
-    // Photo Status Caption Dialog
-    val imgUri = pendingImageUri
-    if (imgUri != null) {
-        var caption by remember(imgUri) { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { pendingImageUri = null },
-            title = { Text("Share Photo Status") },
-            text = {
-                OutlinedTextField(
-                    value = caption,
-                    onValueChange = { if (it.length <= 400) caption = it },
-                    label = { Text("Add a caption (optional)") },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+    // Unified WhatsApp-Grade Photo & Video Status Composer (Live Preview + Video Clip Trimmer + TTL + Audience)
+    val selectedMedia = pendingMedia
+    if (selectedMedia != null) {
+        MediaStatusComposerDialog(
+            media = selectedMedia,
+            maxVideoStorySeconds = maxVideoStorySeconds,
+            onInspectVideo = onInspectVideo,
+            onDismiss = { pendingMedia = null },
+            onPostPhoto = { caption, durationHours, audience ->
+                onPostImageStatus(selectedMedia.uri, caption, durationHours, audience)
+                pendingMedia = null
             },
-            confirmButton = {
-                Button(onClick = {
-                    onPostImageStatus(imgUri, caption)
-                    pendingImageUri = null
-                }) {
-                    Text("Post Status")
-                }
+            onPostVideo = { caption, startMs, endMs, durationHours, audience ->
+                onPostVideoStatus(selectedMedia.uri, caption, startMs, endMs, durationHours, audience)
+                pendingMedia = null
             },
-            dismissButton = {
-                TextButton(onClick = { pendingImageUri = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Full-Screen Story Viewer Dialog
-    val activeStory = viewingStatus
-    if (activeStory != null) {
-        StatusStoryViewerDialog(
-            status = activeStory,
-            isOwnStatus = activeStory.userId == currentUserId,
-            onDelete = {
-                onDeleteStatus(activeStory.id)
-                viewingStatus = null
-            },
-            onDismiss = { viewingStatus = null },
         )
     }
 }
 
 @Composable
-private fun StatusRow(
-    status: StatusUpdate,
-    viewed: Boolean,
+private fun AuthorReelRow(
+    reel: AuthorStoryReel,
+    currentUserId: String,
     onClick: () -> Unit,
+    onToggleMute: () -> Unit,
 ) {
-    val elziColors = LocalElziColors.current
+    val latest = reel.stories.last()
+    val totalReacts = reel.stories.sumOf { it.totalReactions }
+    val topEmoji = reel.stories
+        .flatMap { it.reactions.orEmpty().values }
+        .groupingBy { it }
+        .eachCount()
+        .maxByOrNull { it.value }
+        ?.key
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .testTag("story_reel_${reel.userId}"),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = if (reel.isOfficial) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (reel.isOfficial) Color(0xFF0EA5E9).copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.outlineVariant,
+        ),
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .then(
-                        if (!viewed) {
-                            Modifier.border(
-                                width = 2.8.dp,
-                                brush = Brush.sweepGradient(
-                                    listOf(
-                                        elziColors.storyRingStart,
-                                        elziColors.storyRingMid,
-                                        elziColors.storyRingEnd,
-                                        elziColors.storyRingStart,
-                                    )
-                                ),
-                                shape = CircleShape,
-                            )
-                        } else {
-                            Modifier.border(
-                                width = 2.dp,
-                                color = MaterialTheme.colorScheme.outline,
-                                shape = CircleShape,
+            SegmentedStoryRing(
+                name = reel.authorName,
+                colorIndex = reel.authorColor,
+                stories = reel.stories,
+                currentUserId = currentUserId,
+                isOfficial = reel.isOfficial,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = reel.authorName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (reel.hasUnviewed || reel.isOfficial) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (reel.isOfficial) {
+                        Icon(
+                            imageVector = Icons.Filled.Verified,
+                            contentDescription = "Official",
+                            tint = Color(0xFF0EA5E9),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    if (reel.stories.size > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                        ) {
+                            Text(
+                                text = "${reel.stories.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                             )
                         }
-                    )
-                    .padding(3.5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                MonogramAvatar(
-                    name = status.authorName,
-                    colorIndex = status.authorColor.toInt(),
-                    size = 46.dp,
-                )
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
+                    }
+                }
                 Text(
-                    text = status.authorName,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (status.statusType == "image") {
-                        "Photo story • ${formatMessageTime(status.createdAtMs)}"
-                    } else {
-                        "${status.text.take(40)} • ${formatMessageTime(status.createdAtMs)}"
+                    text = buildString {
+                        when (latest.statusType) {
+                            "video" -> {
+                                val sec = latest.effectiveVideoDurationSec
+                                append(if (sec > 0L) "Video story (${sec}s)" else "Video story")
+                            }
+                            "image" -> append("Photo story")
+                            else -> append(latest.text.take(36))
+                        }
+                        append(" • ${formatMessageTime(latest.createdAtMs)}")
+                        if (totalReacts > 0 && topEmoji != null) {
+                            append(" • $topEmoji $totalReacts")
+                        }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (!reel.isOfficial) {
+                IconButton(
+                    onClick = onToggleMute,
+                    modifier = Modifier.testTag("mute_story_${reel.userId}"),
+                ) {
+                    Icon(
+                        imageVector = if (reel.isMuted) Icons.Filled.NotificationsActive else Icons.Filled.NotificationsOff,
+                        contentDescription = if (reel.isMuted) "Unmute stories from ${reel.authorName}" else "Mute stories from ${reel.authorName}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }
@@ -482,33 +800,39 @@ private fun StatusRow(
 @Composable
 private fun TextStatusComposerDialog(
     onDismiss: () -> Unit,
-    onPost: (String, Int) -> Unit,
+    onPost: (text: String, bgColorIndex: Int, durationHours: Long, fontStyle: String, audience: String) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
     var colorIndex by remember { mutableIntStateOf(0) }
+    var durationHours by remember { mutableLongStateOf(24L) }
+    var fontStyle by remember { mutableStateOf("classic") }
+    var audience by remember { mutableStateOf("public") }
+
     val bgColor = AvatarPalette[colorIndex.coerceIn(0, AvatarPalette.lastIndex)]
+    val fontOptions = listOf("classic" to "Classic", "bold" to "Bold", "mono" to "Mono", "serif" to "Serif")
+    val ttlOptions = listOf(6L to "6h", 24L to "24h", 48L to "48h")
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Status Update") },
+        title = { Text("New Status Story") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
+                        .height(130.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(
                             Brush.linearGradient(
                                 listOf(bgColor, bgColor.copy(alpha = 0.65f))
                             )
                         )
-                        .padding(16.dp),
+                        .padding(14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = text.ifBlank { "Type your 24h status…" },
-                        style = MaterialTheme.typography.titleMedium,
+                        text = text.ifBlank { "Type your ${durationHours}h story…" },
+                        style = storyTextStyleFor(fontStyle, MaterialTheme.typography.titleMedium),
                         color = Color.White,
                         textAlign = TextAlign.Center,
                         maxLines = 4,
@@ -516,23 +840,73 @@ private fun TextStatusComposerDialog(
                     )
                 }
 
+                // Color Swatches
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AvatarPalette.forEachIndexed { idx, col ->
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .minimumInteractiveComponentSize()
+                                .size(26.dp)
                                 .clip(CircleShape)
                                 .background(col)
                                 .then(
-                                    if (idx == colorIndex) Modifier.border(2.dp, Color.White, CircleShape)
+                                    if (idx == colorIndex) Modifier.border(2.5.dp, Color.White, CircleShape)
                                     else Modifier
                                 )
                                 .clickable { colorIndex = idx }
                         )
                     }
+                }
+
+                // Font Style Selector
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    fontOptions.forEach { (id, label) ->
+                        FilterChip(
+                            selected = fontStyle == id,
+                            onClick = { fontStyle = id },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("story_font_$id"),
+                        )
+                    }
+                }
+
+                // Duration (6h / 24h / 48h) & Audience Selector
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ttlOptions.forEach { (hrs, label) ->
+                        FilterChip(
+                            selected = durationHours == hrs,
+                            onClick = { durationHours = hrs },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("story_ttl_$hrs"),
+                        )
+                    }
+                    FilterChip(
+                        selected = audience == "public",
+                        onClick = { audience = if (audience == "public") "contacts" else "public" },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (audience == "public") Icons.Filled.Public else Icons.Filled.Group,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = { Text(if (audience == "public") "Public" else "Contacts") },
+                        modifier = Modifier.testTag("story_audience_toggle"),
+                    )
                 }
 
                 OutlinedTextField(
@@ -548,170 +922,318 @@ private fun TextStatusComposerDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onPost(text, colorIndex) },
+                onClick = { onPost(text, colorIndex, durationHours, fontStyle, audience) },
                 enabled = text.isNotBlank(),
                 modifier = Modifier.testTag("post_status_button"),
             ) {
-                Text("Post")
+                Text("Post (${durationHours}h)")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cancel")
             }
-        }
+        },
     )
 }
 
 @Composable
-private fun StatusStoryViewerDialog(
-    status: StatusUpdate,
-    isOwnStatus: Boolean,
-    onDelete: () -> Unit,
+private fun MediaStatusComposerDialog(
+    media: PendingStoryMedia,
+    maxVideoStorySeconds: Long,
+    onInspectVideo: suspend (Uri) -> Result<VideoStoryMetadata>,
     onDismiss: () -> Unit,
+    onPostPhoto: (caption: String, durationHours: Long, audience: String) -> Unit,
+    onPostVideo: (caption: String, startMs: Long, endMs: Long, durationHours: Long, audience: String) -> Unit,
 ) {
-    var progress by remember(status.id) { mutableStateOf(0f) }
-    LaunchedEffect(status.id) {
-        val steps = 60
-        for (i in 1..steps) {
-            delay(100L)
-            progress = i.toFloat() / steps
-        }
-        onDismiss()
-    }
+    val context = LocalContext.current
+    var caption by remember { mutableStateOf("") }
+    var durationHours by remember { mutableLongStateOf(24L) }
+    var audience by remember { mutableStateOf("public") }
+    val ttlOptions = listOf(6L to "6h", 24L to "24h", 48L to "48h")
 
-    val bgColor = AvatarPalette[status.bgColorIndex.toInt().coerceIn(0, AvatarPalette.lastIndex)]
-    val decodedBitmap = remember(status.imageBase64) {
-        val raw = status.imageBase64
-        if (!raw.isNullOrBlank()) {
-            try {
-                val bytes = Base64.decode(raw, Base64.NO_WRAP)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } catch (_: Exception) {
-                null
-            }
-        } else null
-    }
+    var previewBitmap by remember(media.uri) { mutableStateOf<Bitmap?>(null) }
+    var videoMeta by remember(media.uri) { mutableStateOf<VideoStoryMetadata?>(null) }
+    var inspectionError by remember(media.uri) { mutableStateOf<String?>(null) }
+    var isInspecting by remember(media.uri) { mutableStateOf(true) }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    if (decodedBitmap != null) Color.Black
-                    else bgColor
-                )
-        ) {
-            if (decodedBitmap != null) {
-                Image(
-                    bitmap = decodedBitmap.asImageBitmap(),
-                    contentDescription = status.text.ifBlank { "Status photo" },
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit,
-                )
-            } else {
-                Text(
-                    text = status.text,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(32.dp),
-                )
-            }
+    val maxClipMs = maxVideoStorySeconds.coerceIn(15L, 60L) * 1_000L
+    var clipStartMs by remember(media.uri) { mutableLongStateOf(0L) }
+    var clipLengthMs by remember(media.uri) { mutableLongStateOf(maxClipMs) }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(16.dp)
-                    .align(Alignment.TopCenter),
-            ) {
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = Color.White,
-                    trackColor = Color.White.copy(alpha = 0.3f),
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MonogramAvatar(
-                        name = status.authorName,
-                        colorIndex = status.authorColor.toInt(),
-                        size = 40.dp,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = status.authorName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = formatMessageTime(status.createdAtMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.8f),
-                        )
-                    }
-                    if (isOwnStatus) {
-                        IconButton(onClick = onDelete) {
-                            Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete status", tint = Color.White)
+    LaunchedEffect(media.uri, media.isVideo) {
+        isInspecting = true
+        inspectionError = null
+        if (media.isVideo) {
+            onInspectVideo(media.uri)
+                .onSuccess { meta ->
+                    videoMeta = meta
+                    clipStartMs = 0L
+                    clipLengthMs = min(meta.durationMs, maxClipMs)
+                    if (meta.thumbnailBytes.isNotEmpty()) {
+                        previewBitmap = withContext(Dispatchers.IO) {
+                            runCatching {
+                                BitmapFactory.decodeByteArray(meta.thumbnailBytes, 0, meta.thumbnailBytes.size)
+                            }.getOrNull()
                         }
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close status", tint = Color.White)
+                }
+                .onFailure {
+                    inspectionError = it.localizedMessage ?: "Unable to read selected video"
+                }
+        } else {
+            previewBitmap = withContext(Dispatchers.IO) {
+                runCatching {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    context.contentResolver.openInputStream(media.uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)
                     }
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (decodedBitmap != null && status.text.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.Black.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(bottom = 12.dp),
-                    ) {
-                        Text(
-                            text = status.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.RemoveRedEye,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "${status.viewerUids.size} viewer(s)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                    )
-                }
+                }.getOrNull()
             }
         }
+        isInspecting = false
     }
+
+    val totalDurationMs = videoMeta?.durationMs ?: 0L
+    val clampedClipEndMs = if (totalDurationMs > 0L) {
+        min(totalDurationMs, clipStartMs + clipLengthMs)
+    } else {
+        maxClipMs
+    }
+    val effectiveClipSec = ((clampedClipEndMs - clipStartMs) / 1_000L).coerceAtLeast(1L)
+    val maxStartMs = (totalDurationMs - min(totalDurationMs, clipLengthMs)).coerceAtLeast(0L)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (media.isVideo) Icons.Filled.Videocam else Icons.Filled.PhotoCamera,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(if (media.isVideo) "Share Video Story" else "Share Photo Story")
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Live Photo or Video Poster Preview Box
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF0E0E14)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bmp = previewBitmap
+                    if (isInspecting) {
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(30.dp),
+                        )
+                    } else if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = if (media.isVideo) "Video story preview" else "Photo story preview",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    } else {
+                        Text(
+                            text = inspectionError ?: if (media.isVideo) "Video ready" else "Photo ready",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.8f),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+
+                    if (media.isVideo && !isInspecting && inspectionError == null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.55f),
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp),
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(10.dp),
+                        ) {
+                            Text(
+                                text = "VIDEO • ${formatClipTimestamp(clampedClipEndMs - clipStartMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            )
+                        }
+                        val meta = videoMeta
+                        if (meta != null && meta.fileSizeBytes > 0L) {
+                            val mbText = String.format("%.1f MB", meta.fileSizeBytes / (1024.0 * 1024.0))
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.Black.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(10.dp),
+                            ) {
+                                Text(
+                                    text = mbText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Interactive Video Clip Trimmer (whenever video exceeds 5s or maxVideoStorySeconds)
+                if (media.isVideo && videoMeta != null && totalDurationMs > 5_000L) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Clip Window",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "${formatClipTimestamp(clipStartMs)} – ${formatClipTimestamp(clampedClipEndMs)} (${effectiveClipSec}s)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            if (maxStartMs > 0L) {
+                                var sliderPos by remember(clipStartMs, maxStartMs) {
+                                    mutableFloatStateOf(
+                                        (clipStartMs.toFloat() / maxStartMs.toFloat()).coerceIn(0f, 1f)
+                                    )
+                                }
+                                Slider(
+                                    value = sliderPos,
+                                    onValueChange = { fraction ->
+                                        sliderPos = fraction
+                                        clipStartMs = (fraction * maxStartMs).roundToLong()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("video_story_trim_slider"),
+                                )
+                                Text(
+                                    text = "Video is ${formatClipTimestamp(totalDurationMs)} long — drag to pick your ${effectiveClipSec}s clip (max ${maxVideoStorySeconds}s).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                Text(
+                                    text = "Full ${effectiveClipSec}s clip fits within the ${maxVideoStorySeconds}s story limit.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (inspectionError != null) {
+                    Text(
+                        text = inspectionError ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                OutlinedTextField(
+                    value = caption,
+                    onValueChange = { if (it.length <= 400) caption = it },
+                    label = { Text("Add a caption (optional)") },
+                    maxLines = 3,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("photo_status_caption_input"),
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ttlOptions.forEach { (hrs, label) ->
+                        FilterChip(
+                            selected = durationHours == hrs,
+                            onClick = { durationHours = hrs },
+                            label = { Text(label) },
+                        )
+                    }
+                    FilterChip(
+                        selected = audience == "public",
+                        onClick = { audience = if (audience == "public") "contacts" else "public" },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (audience == "public") Icons.Filled.Public else Icons.Filled.Group,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = { Text(if (audience == "public") "Public" else "Contacts") },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (media.isVideo) {
+                        onPostVideo(caption, clipStartMs, clampedClipEndMs, durationHours, audience)
+                    } else {
+                        onPostPhoto(caption, durationHours, audience)
+                    }
+                },
+                enabled = !isInspecting && inspectionError == null,
+                modifier = Modifier.testTag("post_photo_status_button"),
+            ) {
+                Text(
+                    if (media.isVideo) "Post Video (${effectiveClipSec}s)"
+                    else "Post (${durationHours}h)"
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }

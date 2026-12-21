@@ -30,12 +30,16 @@ data class UserAccount(
     @DocumentId val id: String = "",
     val userId: String = "",
     val email: String? = null,
+    val phoneNumber: String? = null,
+    val privacyPromptDone: Boolean = false,
     val secretPin: String = DEFAULT_SECRET_PIN,
     val stealthMode: Boolean = false,
     val dataSaverEnabled: Boolean = false,
     val readReceiptsEnabled: Boolean = true,
     val pinnedChatIds: List<String> = emptyList(),
     val mutedChatIds: List<String> = emptyList(),
+    val blockedUids: List<String> = emptyList(),
+    val silenceUnknownCallers: Boolean = false,
     val keyBackupPublic: String? = null,
     val keyBackupCiphertext: String? = null,
     val keyBackupIv: String? = null,
@@ -71,6 +75,8 @@ data class DirectoryProfile(
     val publicKey: String = "",
     val keyFingerprint: String = "",
     val discoverable: Boolean = true,
+    val phoneHash: String? = null,
+    val phoneShortHash: String? = null,
     val online: Boolean = true,
     @ServerTimestamp val lastSeenAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -78,6 +84,39 @@ data class DirectoryProfile(
 ) {
     @get:Exclude
     val lastSeenMs: Long get() = lastSeenAt?.toDate()?.time ?: 0L
+
+    @get:Exclude
+    val hasLinkedPhone: Boolean get() = !phoneHash.isNullOrBlank()
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PhoneDirectoryEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val handle: String = "",
+    val statusBio: String = "",
+    val avatarColor: Long = 0L,
+    val publicKey: String = "",
+    val keyFingerprint: String = "",
+    val discoverable: Boolean = true,
+    val online: Boolean = true,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    fun toDirectoryProfile(): DirectoryProfile = DirectoryProfile(
+        id = userId,
+        userId = userId,
+        displayName = displayName,
+        handle = handle,
+        statusBio = sanitizeLegacyBrandText(statusBio),
+        avatarColor = avatarColor,
+        publicKey = publicKey,
+        keyFingerprint = keyFingerprint,
+        discoverable = discoverable,
+        online = online,
+        updatedAt = updatedAt,
+    )
 }
 
 @Keep
@@ -105,7 +144,7 @@ data class ChatThread(
     @ServerTimestamp val typingAt: Timestamp? = null,
     val lastCiphertext: String = "",
     val lastIv: String = "",
-    val lastMessageType: String = "none", // "none", "text", "image", "audio", "file"
+    val lastMessageType: String = "none", // "none", "text", "image", "audio", "file", "video"
     val lastSenderUid: String = "",
     @ServerTimestamp val lastMessageAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -142,7 +181,7 @@ data class EncryptedMessage(
     val senderUid: String = "",
     val senderName: String = "",
     val participantUids: List<String> = emptyList(),
-    val messageType: String = "text", // "text", "image", "audio", "file"
+    val messageType: String = "text", // "text", "image", "audio", "file", "video"
     val ciphertext: String = "",
     val iv: String = "",
     val mediaCiphertext: String? = null,
@@ -152,6 +191,8 @@ data class EncryptedMessage(
     val mediaMimeType: String? = null,
     val mediaFileName: String? = null,
     val mediaDurationSec: Long? = null,
+    val mediaChunkCount: Long? = null,
+    val mediaSizeBytes: Long? = null,
     val replyToId: String? = null,
     val replyToSender: String? = null,
     val replyToCiphertext: String? = null,
@@ -171,23 +212,101 @@ data class EncryptedMessage(
 
 @Keep
 @IgnoreExtraProperties
+data class EncryptedVideoChunk(
+    @DocumentId val id: String = "",
+    val chatId: String = "",
+    val messageId: String = "",
+    val senderUid: String = "",
+    val participantUids: List<String> = emptyList(),
+    val chunkIndex: Long = 0L,
+    val ciphertext: String = "",
+    val iv: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
 data class StatusUpdate(
     @DocumentId val id: String = "",
     val userId: String = "",
     val authorName: String = "",
     val authorColor: Long = 0L,
-    val statusType: String = "text", // "text" or "image"
+    val statusType: String = "text", // "text", "image", or "video"
     val text: String = "",
     val bgColorIndex: Long = 0L,
     val imageBase64: String? = null,
+    val videoDurationSec: Long? = null,
+    val videoChunkCount: Long? = null,
+    val videoMimeType: String? = null,
+    val videoSizeBytes: Long? = null,
     val discoverable: Boolean = true,
     val viewerUids: List<String> = emptyList(),
+    val reactions: Map<String, String>? = null,
+    val durationHours: Long? = null, // 6, 24, or 48 (default 24)
+    val fontStyle: String? = null, // "classic", "bold", "mono", "serif"
+    val audience: String? = null, // "public" or "contacts"
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
     @get:Exclude
     val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
+
+    @get:Exclude
+    val effectiveDurationHours: Long
+        get() = when (durationHours) {
+            6L, 24L, 48L -> durationHours
+            else -> 24L
+        }
+
+    @get:Exclude
+    val expiresAtMs: Long get() = createdAtMs + effectiveDurationHours * 3_600_000L
+
+    @get:Exclude
+    val reactionCounts: Map<String, Int>
+        get() = reactions.orEmpty().values
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+
+    @get:Exclude
+    val totalReactions: Int get() = reactions?.size ?: 0
+
+    @get:Exclude
+    val effectiveFontStyle: String
+        get() = when (fontStyle) {
+            "bold", "mono", "serif" -> fontStyle
+            else -> "classic"
+        }
+
+    @get:Exclude
+    val effectiveAudience: String
+        get() = if (audience == "contacts") "contacts" else "public"
+
+    @get:Exclude
+    val effectiveVideoDurationSec: Long
+        get() = (videoDurationSec ?: 0L).coerceIn(0L, 60L)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class StatusVideoChunk(
+    @DocumentId val id: String = "",
+    val chunkIndex: Long = 0L,
+    val dataBase64: String = "",
+    val ownerUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+data class AuthorStoryReel(
+    val userId: String,
+    val authorName: String,
+    val authorColor: Int,
+    val stories: List<StatusUpdate>,
+    val hasUnviewed: Boolean,
+    val latestCreatedAtMs: Long,
+    val isOfficial: Boolean = false,
+    val isMuted: Boolean = false,
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -206,6 +325,27 @@ data class CallSession(
 ) {
     @get:Exclude
     val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
+}
+
+const val REPORT_ALSO_BLOCKED_TAG = "[Reporter also blocked user]"
+
+fun shouldSuppressIncomingCall(
+    call: CallSession,
+    currentUserId: String,
+    blockedUids: Set<String>,
+    silenceUnknownCallers: Boolean,
+    knownContactUids: Set<String>,
+): Boolean {
+    if (call.status != "ringing") return false
+    if (call.callerUid.isBlank() || call.callerUid == currentUserId) return false
+    if (call.callerUid in blockedUids) return true
+    if (silenceUnknownCallers &&
+        call.callerName != OFFICIAL_ADMIN_SENDER &&
+        call.callerUid !in knownContactUids
+    ) {
+        return true
+    }
+    return false
 }
 
 @Keep
@@ -280,6 +420,8 @@ data class DecryptedMessage(
     val replyToId: String? = null,
     val sendFailed: Boolean = false,
     val sendError: String? = null,
+    val mediaChunkCount: Int = 0,
+    val mediaSizeBytes: Long = 0L,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -347,6 +489,8 @@ data class PlatformConfig(
     val bannerText: String = "",
     val bannerSeverity: String = "info", // "info" or "alert"
     val allowStories: Boolean = true,
+    val allowVideoStories: Boolean = true,
+    val maxVideoStorySeconds: Long = 30L,
     val allowCalls: Boolean = true,
     val allowVideoCalls: Boolean = true,
     val maxCallMinutes: Long = 0L,
@@ -354,6 +498,10 @@ data class PlatformConfig(
     val allowBroadcasts: Boolean = true,
     val allowVoiceNotes: Boolean = true,
     val allowMediaUploads: Boolean = true,
+    val allowVideoMessages: Boolean = true,
+    val maxVideoMessageSeconds: Long = 30L,
+    val allowContactDiscovery: Boolean = true,
+    val enforceAntiSpamShield: Boolean = false,
     val maintenanceMode: Boolean = false,
     val suspendedUids: List<String> = emptyList(),
     val slowModeSeconds: Long = 0L,
@@ -389,6 +537,20 @@ data class PlatformConfig(
         get() {
             val clean = updateUrl.trim()
             return if (clean.startsWith("https://", ignoreCase = true) && clean.length <= 300) clean else null
+        }
+
+    @get:Exclude
+    val effectiveMaxVideoStorySeconds: Long
+        get() = when (maxVideoStorySeconds) {
+            15L, 30L, 60L -> maxVideoStorySeconds
+            else -> 30L
+        }
+
+    @get:Exclude
+    val effectiveMaxVideoMessageSeconds: Long
+        get() = when (maxVideoMessageSeconds) {
+            15L, 30L, 60L -> maxVideoMessageSeconds
+            else -> 30L
         }
 }
 
@@ -436,6 +598,7 @@ data class ChatListItem(
     val disappearingSeconds: Long,
     val avatarColorIndex: Int,
     val isOfficialAdmin: Boolean = false,
+    val isBlocked: Boolean = false,
 )
 
 data class RawCipherRecord(

@@ -61,6 +61,7 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
@@ -185,11 +186,13 @@ import com.example.data.QuickReplySnippetStore
 import com.example.data.ReplyContext
 import com.example.data.ScheduledMessageStore
 import com.example.data.UiState
+import com.example.data.VideoStoryMetadata
 import com.example.data.ViewOnceStore
 import com.example.data.VoiceWaveformGenerator
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.LocalElziColors
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.roundToInt
 
 private val QuickReactions = listOf("❤️", "👍", "😂", "😮", "😢", "🙏")
@@ -249,6 +252,8 @@ fun ChatRoomScreen(
     onStartVideoCall: () -> Unit,
     onMarkVisibleRead: (List<DecryptedMessage>) -> Unit,
     onReportUser: (reportedUid: String, reportedName: String, reason: String, details: String) -> Unit,
+    onReportUserWithBlock: ((reportedUid: String, reportedName: String, reason: String, details: String, alsoBlock: Boolean) -> Unit)? = null,
+    onToggleBlockUser: () -> Unit = {},
     onShowMessage: (String) -> Unit,
     allowBurnMessages: Boolean = true,
     onSendBurnMessage: (Int, String, ReplyContext?) -> Unit = { _, _, _ -> },
@@ -273,6 +278,11 @@ fun ChatRoomScreen(
     onSeekVoicePlayback: (Float) -> Unit = {},
     allowVoiceNotes: Boolean = true,
     allowMediaUploads: Boolean = true,
+    allowVideoMessages: Boolean = true,
+    maxVideoMessageSeconds: Long = 30L,
+    onInspectVideo: suspend (Uri) -> Result<VideoStoryMetadata> = { Result.failure(UnsupportedOperationException()) },
+    onSendVideoUri: (Uri, String, Long, Long, ReplyContext?) -> Unit = { _, _, _, _, _ -> },
+    onResolveEncryptedVideoFile: suspend (DecryptedMessage) -> File? = { null },
     modifier: Modifier = Modifier,
 ) {
     if (showBackButton) {
@@ -346,6 +356,8 @@ fun ChatRoomScreen(
     var showSafetySheet by remember { mutableStateOf(false) }
     var showDisappearingDialog by remember { mutableStateOf(false) }
     var lightboxMessage by remember { mutableStateOf<DecryptedMessage?>(null) }
+    var activeVideoMessage by remember { mutableStateOf<DecryptedMessage?>(null) }
+    var pendingVideoUri by remember(chatItem.thread.id) { mutableStateOf<Uri?>(null) }
     var actionTarget by remember { mutableStateOf<DecryptedMessage?>(null) }
     var reminderTarget by remember { mutableStateOf<DecryptedMessage?>(null) }
     var highlightedMessageId by remember(chatItem.thread.id) { mutableStateOf<String?>(null) }
@@ -353,6 +365,7 @@ fun ChatRoomScreen(
     var forwardTarget by remember { mutableStateOf<DecryptedMessage?>(null) }
     var pendingExportFile by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
     var reportContext by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var showBlockConfirmDialog by remember(chatItem.thread.id) { mutableStateOf(false) }
 
     // Zero-permission Android Photo Picker (Play Policy compliant)
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -361,6 +374,15 @@ fun ChatRoomScreen(
         if (uri != null) {
             pendingCameraBitmap = null
             pendingPhotoUri = uri
+        }
+    }
+
+    // Zero-permission Android Video Picker (Play Policy compliant)
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pendingVideoUri = uri
         }
     }
 
@@ -425,6 +447,7 @@ fun ChatRoomScreen(
     }
     val isGroupAdmin = chatItem.isGroup && (chatItem.thread.isUserGroupAdmin(currentUserId) || isSlowModeExempt)
     val isBlockedByGroupLock = chatItem.isGroup && chatItem.thread.isAdminOnlyPosting && !isGroupAdmin
+    val isPeerBlocked = !chatItem.isVault && !chatItem.isGroup && !chatItem.isOfficialAdmin && chatItem.isBlocked
     val effectiveSlowModeSec = maxOf(
         slowModeSeconds,
         if (chatItem.isGroup && !isGroupAdmin) chatItem.thread.effectiveGroupSlowModeSeconds else 0L,
@@ -700,6 +723,7 @@ fun ChatRoomScreen(
                                     append(" • ${chatItem.thread.effectiveGroupSlowModeSeconds}s slow")
                                 }
                             }
+                            isPeerBlocked -> "Blocked • tap menu to unblock"
                             chatItem.peerOnline -> "online"
                             else -> "tap for info"
                         }
@@ -707,6 +731,7 @@ fun ChatRoomScreen(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = when {
+                                isPeerBlocked -> ErrorRed
                                 chatItem.typingLabel != null || chatItem.peerOnline -> MaterialTheme.colorScheme.primary
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -717,24 +742,35 @@ fun ChatRoomScreen(
                 }
 
                 if (!chatItem.isVault && !chatItem.isGroup) {
+                    val callIconTint = if (isPeerBlocked) {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
                     IconButton(
-                        onClick = onStartVoiceCall,
+                        onClick = {
+                            if (isPeerBlocked) onShowMessage("Unblock $resolvedChatTitle to place a call")
+                            else onStartVoiceCall()
+                        },
                         modifier = Modifier.testTag("chat_voice_call_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Call,
                             contentDescription = stringResource(R.string.cd_voice_call),
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = callIconTint,
                         )
                     }
                     IconButton(
-                        onClick = onStartVideoCall,
+                        onClick = {
+                            if (isPeerBlocked) onShowMessage("Unblock $resolvedChatTitle to place a video call")
+                            else onStartVideoCall()
+                        },
                         modifier = Modifier.testTag("chat_video_call_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Videocam,
                             contentDescription = stringResource(R.string.cd_video_call),
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = callIconTint,
                         )
                     }
                 }
@@ -858,6 +894,32 @@ fun ChatRoomScreen(
                                 }
                             },
                         )
+                        if (!chatItem.isVault && !chatItem.isGroup && !chatItem.isOfficialAdmin) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isPeerBlocked) "Unblock User" else "Block User",
+                                        color = if (isPeerBlocked) MaterialTheme.colorScheme.primary else ErrorRed,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Block,
+                                        contentDescription = null,
+                                        tint = if (isPeerBlocked) MaterialTheme.colorScheme.primary else ErrorRed,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    if (isPeerBlocked) {
+                                        onToggleBlockUser()
+                                    } else {
+                                        showBlockConfirmDialog = true
+                                    }
+                                },
+                                modifier = Modifier.testTag("block_user_menu_item"),
+                            )
+                        }
                         if (!chatItem.isVault && !chatItem.isOfficialAdmin) {
                             DropdownMenuItem(
                                 text = { Text("Report User", color = ErrorRed) },
@@ -1223,6 +1285,7 @@ fun ChatRoomScreen(
                                         }
                                     }
                                 },
+                                onVideoClick = { activeVideoMessage = msg },
                                 onVoicePlayToggle = { onToggleVoicePlayback(msg) },
                                 onCycleVoiceSpeed = onCycleVoiceSpeed,
                                 onSeekVoicePlayback = onSeekVoicePlayback,
@@ -1598,7 +1661,47 @@ fun ChatRoomScreen(
             tonalElevation = 4.dp,
             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
-            if (isBlockedByGroupLock) {
+            if (isPeerBlocked) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("blocked_peer_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Block,
+                        contentDescription = null,
+                        tint = ErrorRed,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "You blocked $resolvedChatTitle",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Calls, stories & notifications from them are silenced.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(
+                        onClick = onToggleBlockUser,
+                        modifier = Modifier.testTag("unblock_peer_banner_button"),
+                    ) {
+                        Text("Unblock", fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else if (isBlockedByGroupLock) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1829,6 +1932,33 @@ fun ChatRoomScreen(
                                         }
                                         photoPickerLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            when {
+                                                !allowMediaUploads -> "Video (Paused by Mani\$oft)"
+                                                !allowVideoMessages -> "Video Messages (Paused by Mani\$oft)"
+                                                else -> "Encrypted Video (max ${maxVideoMessageSeconds}s)"
+                                            }
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Filled.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    modifier = Modifier.testTag("attach_video_menu_item"),
+                                    onClick = {
+                                        showAttachMenu = false
+                                        if (!allowMediaUploads) {
+                                            onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
+                                            return@DropdownMenuItem
+                                        }
+                                        if (!allowVideoMessages) {
+                                            onShowMessage("Video messages are temporarily paused by Mani\$oft")
+                                            return@DropdownMenuItem
+                                        }
+                                        videoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                                         )
                                     },
                                 )
@@ -2791,6 +2921,7 @@ fun ChatRoomScreen(
             onOpenTheme = { showThemePickerSheet = true },
             onOpenSafety = { showSafetySheet = true },
             onOpenPhoto = { photoMsg -> lightboxMessage = photoMsg },
+            onOpenVideo = { videoMsg -> activeVideoMessage = videoMsg },
             onSaveFile = { fileMsg ->
                 val bytes = fileMsg.decryptedMediaBytes
                 if (bytes != null) {
@@ -2880,12 +3011,96 @@ fun ChatRoomScreen(
         )
     }
 
+    val chosenVideoUri = pendingVideoUri
+    if (chosenVideoUri != null) {
+        ChatVideoTrimComposerDialog(
+            uri = chosenVideoUri,
+            maxVideoMessageSeconds = maxVideoMessageSeconds,
+            onInspectVideo = onInspectVideo,
+            onDismiss = { pendingVideoUri = null },
+            onSendVideo = { caption, startMs, endMs ->
+                val reply = replyTarget
+                pendingVideoUri = null
+                replyTarget = null
+                lastLocalSendMs = System.currentTimeMillis()
+                onSendVideoUri(chosenVideoUri, caption, startMs, endMs, reply)
+            },
+        )
+    }
+
+    val playingVideo = activeVideoMessage
+    if (playingVideo != null) {
+        EncryptedVideoPlayerDialog(
+            message = playingVideo,
+            onResolveVideoFile = onResolveEncryptedVideoFile,
+            onSaveVideoFile = { decryptedFile, suggestedName ->
+                runCatching {
+                    val bytes = decryptedFile.readBytes()
+                    if (bytes.isNotEmpty()) {
+                        pendingExportFile = suggestedName to bytes
+                        saveDocumentLauncher.launch(suggestedName)
+                    }
+                }.onFailure {
+                    onShowMessage("Unable to export decrypted video")
+                }
+            },
+            onDismiss = { activeVideoMessage = null },
+        )
+    }
+
+    if (showBlockConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showBlockConfirmDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Block,
+                    contentDescription = null,
+                    tint = ErrorRed,
+                )
+            },
+            title = { Text("Block $resolvedChatTitle?") },
+            text = {
+                Text(
+                    "Blocked contacts won't be able to ring you with calls, their stories will be hidden, and chat notifications will be silenced. You can unblock them anytime in Settings."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showBlockConfirmDialog = false
+                        onToggleBlockUser()
+                    },
+                    modifier = Modifier.testTag("confirm_block_user_button"),
+                ) {
+                    Text("Block", color = ErrorRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBlockConfirmDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     reportContext?.let { (reportedUid, reportedName, prefill) ->
+        val canAlsoBlock = !chatItem.isVault && !chatItem.isOfficialAdmin &&
+            reportedUid.isNotBlank() && reportedUid != currentUserId &&
+            !(chatItem.peerUid == reportedUid && isPeerBlocked)
         ReportUserDialog(
             reportedName = reportedName,
             initialDetails = prefill,
+            showBlockOption = canAlsoBlock,
             onSubmit = { reason, details ->
                 onReportUser(reportedUid, reportedName, reason, details)
+                reportContext = null
+            },
+            onSubmitWithBlock = { reason, details, alsoBlock ->
+                if (onReportUserWithBlock != null) {
+                    onReportUserWithBlock(reportedUid, reportedName, reason, details, alsoBlock)
+                } else {
+                    onReportUser(reportedUid, reportedName, reason, details)
+                }
                 reportContext = null
             },
             onDismiss = { reportContext = null },
@@ -2948,6 +3163,7 @@ private fun MessageBubble(
     onRevealBurn: (Int) -> Unit,
     onBurnNow: () -> Unit,
     onImageClick: () -> Unit,
+    onVideoClick: () -> Unit = {},
     onVoicePlayToggle: () -> Unit,
     onCycleVoiceSpeed: () -> Unit,
     onSeekVoicePlayback: (Float) -> Unit = {},
@@ -3388,6 +3604,17 @@ private fun MessageBubble(
                                 }
                             }
 
+                            "video" -> {
+                                EncryptedVideoMessageCard(
+                                    message = message,
+                                    isOutgoing = isOutgoing,
+                                    onPlayClick = onVideoClick,
+                                )
+                                if (message.plaintext.isNotBlank()) {
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                            }
+
                             "audio" -> {
                                 val waveformBars = remember(message.id) {
                                     VoiceWaveformGenerator.barsForMessage(message.id, 20)
@@ -3680,7 +3907,7 @@ private fun MessageBubble(
 
                         message.deleted ||
                             message.messageType == "text" ||
-                            (message.messageType == "image" && message.plaintext.isNotBlank() && viewOnceCaption == null) -> {
+                            ((message.messageType == "image" || message.messageType == "video") && message.plaintext.isNotBlank() && viewOnceCaption == null) -> {
                             val scaledBodyStyle = MaterialTheme.typography.bodyLarge.copy(
                                 fontSize = (16f * fontScale).sp,
                                 lineHeight = (22f * fontScale).sp,

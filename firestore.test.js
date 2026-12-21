@@ -925,6 +925,660 @@ test("Group Governance: admins manage settings/roles, announcement lock blocks r
   await assertSucceeds(adminDb.collection("chats").doc(groupId).delete());
 });
 
+// 10. Public vs Private Accounts & Zero-Enumeration SHA-256 Phone Directory (/phone_directory/{phoneHash})
+test("PhoneDirectory & Account Privacy: private accounts hidden from public directory, discoverable ONLY via exact SHA-256 hash get, list denied for regular users", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("manisoft_owner_uid", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(3000);
+  const alicePhoneHash = "a".repeat(64);
+  const aliceShortHash = "b".repeat(64);
+
+  // Alice saves her private phone number + privacyPromptDone in owner-only /users/{uid}
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      email: "alice@gmail.com",
+      phoneNumber: "+15551234567",
+      privacyPromptDone: true,
+      secretPin: "$$manisoft11",
+      stealthMode: false,
+      dataSaverEnabled: false,
+      readReceiptsEnabled: true,
+      pinnedChatIds: [],
+      mutedChatIds: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice sets her account to PRIVATE (discoverable: false) and stores SHA-256 phone hashes
+  await assertSucceeds(
+    aliceDb.collection("directory").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Private",
+      handle: "alice_priv",
+      statusBio: "Contacts only!",
+      avatarColor: 1,
+      publicKey: SAMPLE_PUBKEY,
+      keyFingerprint: "1122 3344",
+      discoverable: false,
+      phoneHash: alicePhoneHash,
+      phoneShortHash: aliceShortHash,
+      online: true,
+      lastSeenAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice writes her exact-hash lookup entries into /phone_directory/{hash}
+  const phoneEntry = {
+    userId: ALICE_UID,
+    displayName: "Alice Private",
+    handle: "alice_priv",
+    statusBio: "Contacts only!",
+    avatarColor: 1,
+    publicKey: SAMPLE_PUBKEY,
+    keyFingerprint: "1122 3344",
+    discoverable: false,
+    online: true,
+    updatedAt: ts,
+  };
+  await assertSucceeds(aliceDb.collection("phone_directory").doc(alicePhoneHash).set(phoneEntry));
+  await assertSucceeds(aliceDb.collection("phone_directory").doc(aliceShortHash).set(phoneEntry));
+
+  // Invalid non-64-hex hash doc ID rejected
+  await assertFails(aliceDb.collection("phone_directory").doc("not_a_sha256_hash").set(phoneEntry));
+
+  // Stranger Eve CANNOT read Alice's private /directory doc or her private /users doc
+  await assertFails(eveDb.collection("directory").doc(ALICE_UID).get());
+  await assertFails(eveDb.collection("users").doc(ALICE_UID).get());
+
+  // Stranger Eve CANNOT enumerate/list /phone_directory (zero phonebook scraping!)
+  await assertFails(eveDb.collection("phone_directory").get());
+  await assertFails(unauthDb.collection("phone_directory").doc(alicePhoneHash).get());
+
+  // Friend Bob who has Alice's phone number saved locally derives the exact SHA-256 hash and CAN resolve her profile via exact GET
+  await assertSucceeds(bobDb.collection("phone_directory").doc(alicePhoneHash).get());
+  await assertSucceeds(bobDb.collection("phone_directory").doc(aliceShortHash).get());
+
+  // Bob CANNOT hijack/overwrite or delete Alice's phone hash entry
+  await assertFails(
+    bobDb.collection("phone_directory").doc(alicePhoneHash).set({
+      ...phoneEntry,
+      userId: BOB_UID,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(bobDb.collection("phone_directory").doc(alicePhoneHash).delete());
+
+  // Verified Mani$oft admin can audit /phone_directory and toggle allowContactDiscovery in /platform_config/global
+  await assertSucceeds(adminDb.collection("phone_directory").get());
+  await assertSucceeds(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      allowContactDiscovery: false,
+      maintenanceMode: false,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: ts,
+    })
+  );
+
+  // Alice can cleanly delete her own old hash entry when changing phone number
+  await assertSucceeds(aliceDb.collection("phone_directory").doc(aliceShortHash).delete());
+});
+
+// 11. Interactive Stories: Custom 6h/24h/48h TTL, Font Styles, Audience & Live Emoji Reactions
+test("Stories v2: custom TTL (6h/24h/48h), font styles, audience, and viewer reactions enforce strict validation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(3000);
+
+  // Alice creates a 48-hour bold contacts-only story with empty reactions map
+  await assertSucceeds(
+    aliceDb.collection("statuses").doc("st_v2_ok").set({
+      userId: ALICE_UID,
+      authorName: "Alice",
+      authorColor: 2,
+      statusType: "text",
+      text: "Weekend road trip!",
+      bgColorIndex: 4,
+      discoverable: true,
+      viewerUids: [],
+      reactions: {},
+      durationHours: 48,
+      fontStyle: "bold",
+      audience: "contacts",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Invalid durationHours (e.g., 999) or invalid fontStyle is rejected server-side
+  await assertFails(
+    aliceDb.collection("statuses").doc("st_v2_bad_ttl").set({
+      userId: ALICE_UID,
+      authorName: "Alice",
+      authorColor: 2,
+      statusType: "text",
+      text: "Bad TTL",
+      bgColorIndex: 1,
+      discoverable: true,
+      viewerUids: [],
+      durationHours: 999,
+      fontStyle: "classic",
+      audience: "public",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("statuses").doc("st_v2_bad_font").set({
+      userId: ALICE_UID,
+      authorName: "Alice",
+      authorColor: 2,
+      statusType: "text",
+      text: "Bad font",
+      bgColorIndex: 1,
+      discoverable: true,
+      viewerUids: [],
+      durationHours: 6,
+      fontStyle: "comic_sans",
+      audience: "public",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Viewer Bob can mark viewed AND react with an emoji
+  await assertSucceeds(
+    bobDb.collection("statuses").doc("st_v2_ok").update({
+      viewerUids: [BOB_UID],
+      reactions: { [BOB_UID]: "🔥" },
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Viewer Bob CANNOT tamper with story text or durationHours while reacting
+  await assertFails(
+    bobDb.collection("statuses").doc("st_v2_ok").update({
+      text: "Tampered text!",
+      reactions: { [BOB_UID]: "❤️" },
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    bobDb.collection("statuses").doc("st_v2_ok").update({
+      durationHours: 6,
+      updatedAt: pastDate(400),
+    })
+  );
+});
+
+// 12. Contact Blocking (blockedUids), Stranger Call Shield (silenceUnknownCallers), and Global Anti-Spam Shield
+test("Safety Shield: owner-only blockedUids & silenceUnknownCallers validated; admin controls enforceAntiSpamShield", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("manisoft_owner_uid", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(3000);
+
+  // Alice creates her account and updates blockedUids + silenceUnknownCallers
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      secretPin: "$$manisoft11",
+      stealthMode: false,
+      dataSaverEnabled: false,
+      readReceiptsEnabled: true,
+      pinnedChatIds: [],
+      mutedChatIds: [],
+      blockedUids: [],
+      silenceUnknownCallers: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice blocks Bob and enables Stranger Call Shield
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      blockedUids: [BOB_UID],
+      silenceUnknownCallers: true,
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Invalid types for blockedUids or silenceUnknownCallers are rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      blockedUids: "not-a-list",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      silenceUnknownCallers: "yes",
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // Bob CANNOT read or tamper with Alice's private blocklist
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      blockedUids: [],
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Verified Mani$oft Admin toggles global enforceAntiSpamShield = true; non-bool rejected
+  await assertSucceeds(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Anti-Spam Shield active",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowCalls: true,
+      allowVideoCalls: true,
+      maxCallMinutes: 0,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      allowVoiceNotes: true,
+      allowMediaUploads: true,
+      allowContactDiscovery: true,
+      enforceAntiSpamShield: true,
+      maintenanceMode: false,
+      suspendedUids: [],
+      slowModeSeconds: 0,
+      latestVersionCode: 1,
+      minRequiredVersionCode: 1,
+      updateWarningMessage: "",
+      updateUrl: "",
+      appKillSwitch: false,
+      killSwitchMessage: "",
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Bad shield type",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      enforceAntiSpamShield: "strict",
+      maintenanceMode: false,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: pastDate(400),
+    })
+  );
+});
+
+// 13. Chunked Video Status Stories & Mani$oft Video Story Governance
+test("Video Status Stories: owner creates video + immutable chunks, peers can read, strangers cannot tamper, admin can purge & govern", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("manisoft_owner_uid", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(2000);
+
+  // Alice creates a video status story
+  await assertSucceeds(
+    aliceDb.collection("statuses").doc("vid_story_1").set({
+      userId: ALICE_UID,
+      authorName: "Alice",
+      authorColor: 1,
+      statusType: "video",
+      text: "Sunset timelapse!",
+      bgColorIndex: 0,
+      imageBase64: "dGh1bWJuYWlsX2pwZWc=",
+      videoDurationSec: 24,
+      videoChunkCount: 2,
+      videoMimeType: "video/mp4",
+      videoSizeBytes: 820000,
+      discoverable: true,
+      viewerUids: [],
+      reactions: {},
+      durationHours: 24,
+      audience: "public",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Invalid video duration (> 60s) or invalid chunkCount (> 20) is rejected
+  await assertFails(
+    aliceDb.collection("statuses").doc("vid_story_bad_dur").set({
+      userId: ALICE_UID,
+      authorName: "Alice",
+      authorColor: 1,
+      statusType: "video",
+      text: "",
+      bgColorIndex: 0,
+      videoDurationSec: 120,
+      videoChunkCount: 2,
+      discoverable: true,
+      viewerUids: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice uploads ordered MP4 chunks under statuses/vid_story_1/chunks
+  await assertSucceeds(
+    aliceDb.collection("statuses").doc("vid_story_1").collection("chunks").doc("c_00").set({
+      chunkIndex: 0,
+      dataBase64: "AAAAIGZ0eXBpc29tAAACAGlzb20=",
+      ownerUid: ALICE_UID,
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("statuses").doc("vid_story_1").collection("chunks").doc("c_01").set({
+      chunkIndex: 1,
+      dataBase64: "bW9vdgAAAGxtdmhkAAAAAAAAAA==",
+      ownerUid: ALICE_UID,
+      createdAt: ts,
+    })
+  );
+
+  // Chunks are immutable (even owner cannot overwrite a published chunk)
+  await assertFails(
+    aliceDb.collection("statuses").doc("vid_story_1").collection("chunks").doc("c_00").update({
+      dataBase64: "dGFtcGVyZWQ=",
+    })
+  );
+
+  // Bob can read/list chunks of Alice's discoverable video story, but CANNOT inject or delete chunks
+  await assertSucceeds(bobDb.collection("statuses").doc("vid_story_1").collection("chunks").get());
+  await assertFails(
+    bobDb.collection("statuses").doc("vid_story_1").collection("chunks").doc("c_02").set({
+      chunkIndex: 2,
+      dataBase64: "aW5qZWN0ZWQ=",
+      ownerUid: BOB_UID,
+      createdAt: ts,
+    })
+  );
+  await assertFails(bobDb.collection("statuses").doc("vid_story_1").collection("chunks").doc("c_00").delete());
+
+  // Verified Mani$oft Admin can moderate/delete video chunks + parent story
+  await assertSucceeds(adminDb.collection("statuses").doc("vid_story_1").collection("chunks").doc("c_00").delete());
+  await assertSucceeds(adminDb.collection("statuses").doc("vid_story_1").collection("chunks").doc("c_01").delete());
+  await assertSucceeds(adminDb.collection("statuses").doc("vid_story_1").delete());
+
+  // Verified Mani$oft Admin configures allowVideoStories & maxVideoStorySeconds (15/30/60); invalid duration rejected
+  await assertSucceeds(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Video Stories Live",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowVideoStories: true,
+      maxVideoStorySeconds: 60,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      maintenanceMode: false,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertFails(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Invalid Video Cap",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowVideoStories: true,
+      maxVideoStorySeconds: 45,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      maintenanceMode: false,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: pastDate(300),
+    })
+  );
+});
+
+test("14. E2EE in-chat video messages & chunks enforce zero-knowledge participant isolation (admin denied) + PlatformConfig video message controls", async () => {
+  const aliceDb = testEnv.authenticatedContext("alice").firestore();
+  const bobDb = testEnv.authenticatedContext("bob").firestore();
+  const eveDb = testEnv.authenticatedContext("eve").firestore();
+  const adminDb = testEnv.authenticatedContext("admin_owner", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+
+  const chatId = "dm_alice_bob_vid";
+  const msgId = "vid_msg_001";
+
+  // Seed direct chat between Alice and Bob
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).set({
+      participantUids: ["alice", "bob"],
+      creatorUid: "alice",
+      peerUid: "bob",
+      creatorName: "Alice",
+      peerName: "Bob",
+      creatorPublicKey: "ALICE_PUBKEY_BASE64_1234567890",
+      peerPublicKey: "BOB_PUBKEY_BASE64_123456789012",
+      chatType: "direct",
+      disappearingSeconds: 0,
+      lastCiphertext: "c2VlZA==",
+      lastIv: "MTIzNDU2Nzg5MDEy",
+      lastMessageType: "none",
+      lastSenderUid: "alice",
+      lastMessageAt: pastDate(2000),
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Alice posts an E2EE video message header with chunk metadata
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc(msgId).set({
+      chatId,
+      senderUid: "alice",
+      senderName: "Alice",
+      participantUids: ["alice", "bob"],
+      messageType: "video",
+      ciphertext: "ZW5jcnlwdGVkX2NhcHRpb24=",
+      iv: "MTIzNDU2Nzg5MDEy",
+      mediaCiphertext: "ZW5jcnlwdGVkX3Bvc3Rlcl9qcGVn",
+      mediaIv: "MjM0NTY3ODkwMTIz",
+      mediaWidth: 720,
+      mediaHeight: 1280,
+      mediaMimeType: "video/mp4",
+      mediaFileName: "clip_01.mp4",
+      mediaDurationSec: 18,
+      mediaChunkCount: 2,
+      mediaSizeBytes: 780000,
+      senderPublicKey: "ALICE_PUBKEY_BASE64_1234567890",
+      readBy: ["alice"],
+      deleted: false,
+      createdAt: pastDate(1500),
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Alice writes encrypted video chunk 0
+  await assertSucceeds(
+    aliceDb
+      .collection("chats")
+      .doc(chatId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("chunks")
+      .doc("chunk_000")
+      .set({
+        chatId,
+        messageId: msgId,
+        senderUid: "alice",
+        participantUids: ["alice", "bob"],
+        chunkIndex: 0,
+        ciphertext: "QUVTXzI1Nl9HQ01fQ0hVTktfMA==",
+        iv: "MzQ1Njc4OTAxMjM0",
+        createdAt: pastDate(1400),
+      })
+  );
+
+  // Bob (participant) can read the encrypted video chunk
+  await assertSucceeds(
+    bobDb
+      .collection("chats")
+      .doc(chatId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("chunks")
+      .doc("chunk_000")
+      .get()
+  );
+
+  // Eve (non-participant) cannot read or write chunks
+  await assertFails(
+    eveDb
+      .collection("chats")
+      .doc(chatId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("chunks")
+      .doc("chunk_000")
+      .get()
+  );
+
+  // Zero-Knowledge guarantee: EVEN Mani$oft Owner Admin CANNOT read private chat video chunks
+  await assertFails(
+    adminDb
+      .collection("chats")
+      .doc(chatId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("chunks")
+      .doc("chunk_000")
+      .get()
+  );
+
+  // Bob cannot spoof a chunk on Alice's message or update/delete Alice's chunk
+  await assertFails(
+    bobDb
+      .collection("chats")
+      .doc(chatId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("chunks")
+      .doc("chunk_001")
+      .set({
+        chatId,
+        messageId: msgId,
+        senderUid: "bob",
+        participantUids: ["alice", "bob"],
+        chunkIndex: 1,
+        ciphertext: "c3Bvb2ZlZA==",
+        iv: "NDU2Nzg5MDEyMzQ1",
+        createdAt: pastDate(1300),
+      })
+  );
+  await assertFails(
+    bobDb
+      .collection("chats")
+      .doc(chatId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("chunks")
+      .doc("chunk_000")
+      .delete()
+  );
+
+  // Alice can update thread preview with lastMessageType = "video" and star the video message
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).update({
+      lastCiphertext: "dmlkZW9fcHJldmlldw==",
+      lastIv: "NTY3ODkwMTIzNDU2",
+      lastMessageType: "video",
+      lastSenderUid: "alice",
+      lastMessageAt: pastDate(1200),
+      updatedAt: pastDate(1200),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc("alice").collection("starred").doc(msgId).set({
+      chatId,
+      chatTitle: "Bob",
+      senderName: "Alice",
+      messageType: "video",
+      preview: "🎬 Video (0:18)",
+      createdAt: pastDate(1100),
+      updatedAt: pastDate(1100),
+    })
+  );
+
+  // Alice can purge her own video chunk on recall
+  await assertSucceeds(
+    aliceDb
+      .collection("chats")
+      .doc(chatId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("chunks")
+      .doc("chunk_000")
+      .delete()
+  );
+
+  // Mani$oft Owner Admin can configure allowVideoMessages + maxVideoMessageSeconds (15/30/60 only)
+  await assertSucceeds(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "E2EE Video Messages Live",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowVideoStories: true,
+      maxVideoStorySeconds: 30,
+      allowVideoMessages: true,
+      maxVideoMessageSeconds: 60,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      maintenanceMode: false,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertFails(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Invalid Video Message Cap",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowVideoMessages: true,
+      maxVideoMessageSeconds: 90,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      maintenanceMode: false,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: pastDate(300),
+    })
+  );
+});
+
+
+
+
+
 
 
 

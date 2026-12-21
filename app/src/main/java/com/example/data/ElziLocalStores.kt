@@ -1113,6 +1113,61 @@ object OfflineOutboxStore {
     }
 }
 
+/**
+ * Persists muted story authors locally on device so users can silence noisy status reels
+ * without blocking or removing the contact (matching and improving upon WhatsApp's Muted Updates).
+ */
+object MutedStoriesStore {
+    private const val PREFS_NAME = "elzi_muted_story_authors"
+    private const val KEY_MUTED_IDS = "muted_author_uids"
+
+    private val _mutedAuthorIds = MutableStateFlow<Set<String>>(emptySet())
+    val mutedAuthorIds: StateFlow<Set<String>> = _mutedAuthorIds.asStateFlow()
+
+    fun init(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        _mutedAuthorIds.value = prefs.getStringSet(KEY_MUTED_IDS, emptySet()).orEmpty().toSet()
+    }
+
+    fun toggleMute(context: Context?, authorUid: String): Boolean {
+        if (authorUid.isBlank()) return false
+        val next = _mutedAuthorIds.value.toMutableSet()
+        val nowMuted = if (authorUid in next) {
+            next.remove(authorUid)
+            false
+        } else {
+            next.add(authorUid)
+            true
+        }
+        persist(context, next)
+        return nowMuted
+    }
+
+    fun setMuted(context: Context?, authorUid: String, muted: Boolean) {
+        if (authorUid.isBlank()) return
+        val next = _mutedAuthorIds.value.toMutableSet()
+        if (muted) next.add(authorUid) else next.remove(authorUid)
+        persist(context, next)
+    }
+
+    fun isMuted(authorUid: String): Boolean = authorUid in _mutedAuthorIds.value
+
+    fun clearAll(context: Context?) {
+        persist(context, emptySet())
+    }
+
+    private fun persist(context: Context?, next: Set<String>) {
+        if (context != null) {
+            runCatching {
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                prefs.edit().putStringSet(KEY_MUTED_IDS, next).apply()
+            }
+        }
+        _mutedAuthorIds.value = next
+    }
+}
+
+
 
 
 
