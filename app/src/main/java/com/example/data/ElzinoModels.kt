@@ -3,6 +3,7 @@ package com.example.data
 import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
@@ -54,6 +55,7 @@ data class StarredMessage(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    @get:Exclude
     val createdAtMs: Long get() = createdAt?.toDate()?.time ?: 0L
 }
 
@@ -74,6 +76,7 @@ data class DirectoryProfile(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    @get:Exclude
     val lastSeenMs: Long get() = lastSeenAt?.toDate()?.time ?: 0L
 }
 
@@ -108,15 +111,25 @@ data class ChatThread(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    @get:Exclude
     val typingAtMs: Long? get() = typingAt?.toDate()?.time
+
+    @get:Exclude
     val lastMessageAtMs: Long get() = (lastMessageAt ?: updatedAt ?: createdAt)?.toDate()?.time ?: 0L
+
+    @get:Exclude
     val effectiveAdminUids: List<String>
         get() {
             val cleaned = adminUids.orEmpty().filter { it.isNotBlank() }
             return if (cleaned.isNotEmpty()) cleaned else listOfNotNull(creatorUid.takeIf { it.isNotBlank() })
         }
+
+    @get:Exclude
     val isAdminOnlyPosting: Boolean get() = chatType == "group" && adminOnlyPosting == true
+
+    @get:Exclude
     val effectiveGroupSlowModeSeconds: Long get() = if (chatType == "group") (groupSlowModeSeconds ?: 0L) else 0L
+
     fun isUserGroupAdmin(uid: String): Boolean =
         chatType == "group" && uid.isNotBlank() && (uid == creatorUid || uid in effectiveAdminUids)
 }
@@ -152,6 +165,7 @@ data class EncryptedMessage(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    @get:Exclude
     val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
 }
 
@@ -171,6 +185,7 @@ data class StatusUpdate(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    @get:Exclude
     val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
 }
 
@@ -189,6 +204,7 @@ data class CallSession(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    @get:Exclude
     val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
 }
 
@@ -209,6 +225,7 @@ data class CallMediaPacket(
     val reaction: String? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    @get:Exclude
     val updatedAtMs: Long get() = updatedAt?.toDate()?.time ?: System.currentTimeMillis()
 }
 
@@ -312,6 +329,7 @@ data class UserReport(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    @get:Exclude
     val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
 }
 
@@ -334,6 +352,8 @@ data class PlatformConfig(
     val maxCallMinutes: Long = 0L,
     val allowBurnMessages: Boolean = true,
     val allowBroadcasts: Boolean = true,
+    val allowVoiceNotes: Boolean = true,
+    val allowMediaUploads: Boolean = true,
     val maintenanceMode: Boolean = false,
     val suspendedUids: List<String> = emptyList(),
     val slowModeSeconds: Long = 0L,
@@ -346,6 +366,7 @@ data class PlatformConfig(
     val updatedBy: String = OFFICIAL_ADMIN_SENDER,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    @get:Exclude
     val updatedAtMs: Long get() = updatedAt?.toDate()?.time ?: 0L
 
     fun evaluateLifecycleGate(
@@ -363,6 +384,7 @@ data class PlatformConfig(
         return AppLifecycleGateState.ACTIVE
     }
 
+    @get:Exclude
     val safeHttpsUpdateUrl: String?
         get() {
             val clean = updateUrl.trim()
@@ -383,6 +405,7 @@ data class AdminAuditEvent(
     val summary: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
 ) {
+    @get:Exclude
     val createdAtMs: Long get() = createdAt?.toDate()?.time ?: System.currentTimeMillis()
 }
 

@@ -210,6 +210,8 @@
         "maxCallMinutes": { "type": "integer", "enum": [0, 15, 30, 60] },
         "allowBurnMessages": { "type": "boolean" },
         "allowBroadcasts": { "type": "boolean" },
+        "allowVoiceNotes": { "type": "boolean" },
+        "allowMediaUploads": { "type": "boolean" },
         "maintenanceMode": { "type": "boolean" },
         "suspendedUids": { "type": "array", "items": { "type": "string" } },
         "slowModeSeconds": { "type": "integer", "enum": [0, 5, 15, 30, 60] },

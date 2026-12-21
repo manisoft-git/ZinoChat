@@ -221,6 +221,8 @@ service cloud.firestore {
              (!('maxCallMinutes' in data) || (data.maxCallMinutes is int && data.maxCallMinutes in [0, 15, 30, 60])) &&
              data.allowBurnMessages is bool &&
              data.allowBroadcasts is bool &&
+             (!('allowVoiceNotes' in data) || data.allowVoiceNotes is bool) &&
+             (!('allowMediaUploads' in data) || data.allowMediaUploads is bool) &&
              data.maintenanceMode is bool &&
              (!('suspendedUids' in data) || isBoundedStringList(data.suspendedUids, 200)) &&
              (!('slowModeSeconds' in data) || (data.slowModeSeconds is int && data.slowModeSeconds in [0, 5, 15, 30, 60])) &&
@@ -570,7 +572,7 @@ service cloud.firestore {
                                incoming().keys().hasOnly([
                                  'bannerText', 'bannerSeverity', 'allowStories', 'allowCalls',
                                  'allowVideoCalls', 'maxCallMinutes',
-                                 'allowBurnMessages', 'allowBroadcasts', 'maintenanceMode',
+                                 'allowBurnMessages', 'allowBroadcasts', 'allowVoiceNotes', 'allowMediaUploads', 'maintenanceMode',
                                  'suspendedUids', 'slowModeSeconds',
                                  'latestVersionCode', 'minRequiredVersionCode', 'updateWarningMessage', 'updateUrl',
                                  'appKillSwitch', 'killSwitchMessage',

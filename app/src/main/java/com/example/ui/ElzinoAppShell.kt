@@ -241,9 +241,16 @@ private fun AuthenticatedElziShell(
     val queuedOutboxCount by viewModel.queuedOutboxCount.collectAsStateWithLifecycle()
     val isSendingMedia by viewModel.isSendingMedia.collectAsStateWithLifecycle()
     val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
+    val isRecordingPaused by viewModel.isRecordingPaused.collectAsStateWithLifecycle()
+    val recordingAmplitudes by viewModel.recordingAmplitudes.collectAsStateWithLifecycle()
     val recordingSeconds by viewModel.recordingSeconds.collectAsStateWithLifecycle()
     val playingVoiceMessageId by viewModel.playingVoiceMessageId.collectAsStateWithLifecycle()
+    val isVoicePlaybackPaused by viewModel.isVoicePlaybackPaused.collectAsStateWithLifecycle()
     val voicePlaybackSpeed by viewModel.voicePlaybackSpeed.collectAsStateWithLifecycle()
+    val voicePlaybackProgress by viewModel.voicePlaybackProgress.collectAsStateWithLifecycle()
+    val voicePlaybackPositionSec by viewModel.voicePlaybackPositionSec.collectAsStateWithLifecycle()
+    val voicePlaybackDurationSec by viewModel.voicePlaybackDurationSec.collectAsStateWithLifecycle()
+    val activeVoicePlayback by viewModel.activeVoicePlayback.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val identityKeys by viewModel.identityKeys.collectAsStateWithLifecycle()
     val platformConfig by viewModel.platformConfig.collectAsStateWithLifecycle()
@@ -440,6 +447,15 @@ private fun AuthenticatedElziShell(
             onLeaveGroup = { viewModel.leaveGroup(openChat.thread) },
             onRetryQueuedMessage = { msgId -> viewModel.retryQueuedMessage(openChat, msgId) },
             onDiscardQueuedMessage = viewModel::discardQueuedMessage,
+            isRecordingPaused = isRecordingPaused,
+            recordingAmplitudes = recordingAmplitudes,
+            isVoicePlaybackPaused = isVoicePlaybackPaused,
+            voicePlaybackProgress = voicePlaybackProgress,
+            voicePlaybackPositionSec = voicePlaybackPositionSec,
+            onTogglePauseRecording = viewModel::togglePauseVoiceRecording,
+            onSeekVoicePlayback = viewModel::seekVoicePlayback,
+            allowVoiceNotes = platformConfig.allowVoiceNotes || viewModel.isManisoftAdmin,
+            allowMediaUploads = platformConfig.allowMediaUploads || viewModel.isManisoftAdmin,
             modifier = modifier,
         )
     }
@@ -856,20 +872,50 @@ private fun AuthenticatedElziShell(
                 }
             }
 
-            // Floating minimized call bar so users can chat while staying live on an E2EE voice/video call
+            // Top floating overlays: Minimized Call Bar + Cross-Chat Global Voice Note Mini-Player
             val minimizedCall = activeCallSession
-            if (minimizedCall != null && callLiveState.isMinimized) {
-                MinimizedCallFloatingBar(
-                    call = minimizedCall,
-                    currentUserId = currentUserId,
-                    callLiveState = callLiveState,
-                    onExpand = { viewModel.setCallMinimized(false) },
-                    onToggleMute = viewModel::toggleCallMute,
-                    onEnd = { durationSec, wasConnected ->
-                        viewModel.endCall(minimizedCall.id, durationSec, wasConnected)
-                    },
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
+            val activeVoice = activeVoicePlayback
+            val showVoiceMiniPlayer = activeVoice != null &&
+                (selectedChatId == null || selectedChatId != activeVoice.chatId)
+            if ((minimizedCall != null && callLiveState.isMinimized) || showVoiceMiniPlayer) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding(),
+                ) {
+                    if (minimizedCall != null && callLiveState.isMinimized) {
+                        MinimizedCallFloatingBar(
+                            call = minimizedCall,
+                            currentUserId = currentUserId,
+                            callLiveState = callLiveState,
+                            onExpand = { viewModel.setCallMinimized(false) },
+                            onToggleMute = viewModel::toggleCallMute,
+                            onEnd = { durationSec, wasConnected ->
+                                viewModel.endCall(minimizedCall.id, durationSec, wasConnected)
+                            },
+                        )
+                    }
+                    if (showVoiceMiniPlayer && activeVoice != null) {
+                        GlobalVoiceMiniPlayerBar(
+                            meta = activeVoice,
+                            isPaused = isVoicePlaybackPaused,
+                            progress = voicePlaybackProgress,
+                            positionSec = voicePlaybackPositionSec,
+                            durationSec = voicePlaybackDurationSec,
+                            playbackSpeed = voicePlaybackSpeed,
+                            onTogglePauseResume = viewModel::togglePauseResumeVoicePlayback,
+                            onCycleSpeed = viewModel::cycleVoicePlaybackSpeed,
+                            onSeek = viewModel::seekVoicePlayback,
+                            onJumpToChat = {
+                                if (activeVoice.chatId.isNotBlank()) {
+                                    currentTab = ElziTab.CHATS
+                                    viewModel.jumpToChatMessage(activeVoice.chatId, activeVoice.messageId)
+                                }
+                            },
+                            onClose = viewModel::stopVoicePlayback,
+                        )
+                    }
+                }
             }
         }
         }

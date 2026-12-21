@@ -1410,6 +1410,8 @@ fun ManisoftPlatformControlsTab(
     var maxCallMinutes by remember(config.maxCallMinutes) { mutableStateOf(config.maxCallMinutes) }
     var allowBurnMessages by remember(config.allowBurnMessages) { mutableStateOf(config.allowBurnMessages) }
     var allowBroadcasts by remember(config.allowBroadcasts) { mutableStateOf(config.allowBroadcasts) }
+    var allowVoiceNotes by remember(config.allowVoiceNotes) { mutableStateOf(config.allowVoiceNotes) }
+    var allowMediaUploads by remember(config.allowMediaUploads) { mutableStateOf(config.allowMediaUploads) }
     var maintenanceMode by remember(config.maintenanceMode) { mutableStateOf(config.maintenanceMode) }
     var slowModeSeconds by remember(config.slowModeSeconds) { mutableStateOf(config.slowModeSeconds) }
 
@@ -1422,6 +1424,8 @@ fun ManisoftPlatformControlsTab(
         nextMaxCallMinutes: Long = maxCallMinutes,
         nextBurn: Boolean = allowBurnMessages,
         nextBroadcasts: Boolean = allowBroadcasts,
+        nextVoiceNotes: Boolean = allowVoiceNotes,
+        nextMediaUploads: Boolean = allowMediaUploads,
         nextMaintenance: Boolean = maintenanceMode,
         nextSlowMode: Long = slowModeSeconds,
     ) {
@@ -1435,6 +1439,8 @@ fun ManisoftPlatformControlsTab(
                 maxCallMinutes = nextMaxCallMinutes,
                 allowBurnMessages = nextBurn,
                 allowBroadcasts = nextBroadcasts,
+                allowVoiceNotes = nextVoiceNotes,
+                allowMediaUploads = nextMediaUploads,
                 maintenanceMode = nextMaintenance,
                 slowModeSeconds = nextSlowMode,
             )
@@ -1487,6 +1493,8 @@ fun ManisoftPlatformControlsTab(
                                 maxCallMinutes = 0L
                                 allowBurnMessages = true
                                 allowBroadcasts = true
+                                allowVoiceNotes = true
+                                allowMediaUploads = true
                                 maintenanceMode = false
                                 slowModeSeconds = 0L
                                 pushConfig(
@@ -1498,6 +1506,8 @@ fun ManisoftPlatformControlsTab(
                                     nextMaxCallMinutes = 0L,
                                     nextBurn = true,
                                     nextBroadcasts = true,
+                                    nextVoiceNotes = true,
+                                    nextMediaUploads = true,
                                     nextMaintenance = false,
                                     nextSlowMode = 0L,
                                 )
@@ -1840,6 +1850,28 @@ fun ManisoftPlatformControlsTab(
                         }
                     }
                     AdminFeatureToggleRow(
+                        title = "Encrypted Voice Notes",
+                        subtitle = "Allow recording & sending E2EE voice notes with live waveform scrubbing",
+                        checked = allowVoiceNotes,
+                        enabled = isOwnerAdmin,
+                        tag = "admin_toggle_voice_notes",
+                        onCheckedChange = {
+                            allowVoiceNotes = it
+                            pushConfig(nextVoiceNotes = it)
+                        },
+                    )
+                    AdminFeatureToggleRow(
+                        title = "Encrypted Photos & Documents",
+                        subtitle = "Allow gallery photos, camera snapshots, and encrypted document uploads",
+                        checked = allowMediaUploads,
+                        enabled = isOwnerAdmin,
+                        tag = "admin_toggle_media_uploads",
+                        onCheckedChange = {
+                            allowMediaUploads = it
+                            pushConfig(nextMediaUploads = it)
+                        },
+                    )
+                    AdminFeatureToggleRow(
                         title = "Multi-Chat Broadcasts",
                         subtitle = "Allow users to broadcast messages to multiple chats",
                         checked = allowBroadcasts,
@@ -1875,6 +1907,7 @@ private fun AdminFeatureToggleRow(
     checked: Boolean,
     enabled: Boolean,
     danger: Boolean = false,
+    tag: String? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -1903,6 +1936,7 @@ private fun AdminFeatureToggleRow(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = if (danger) ManisoftBluePalette.AlertCrimson else ManisoftBluePalette.RoyalBlue,
             ),
+            modifier = if (tag != null) Modifier.testTag(tag) else Modifier,
         )
     }
 }

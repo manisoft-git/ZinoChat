@@ -1137,6 +1137,10 @@ class ElziCryptoTest {
             "val chatsState: StateFlow",
             "val activeMessagesState: StateFlow",
             "val queuedOutboxCount: StateFlow",
+            "val isRecordingPaused: StateFlow",
+            "val recordingAmplitudes: StateFlow",
+            "val voicePlaybackProgress: StateFlow",
+            "val activeVoicePlayback: StateFlow",
         ).forEach { decl ->
             val declIdx = source.indexOf(decl)
             assertTrue("Missing $decl in ElzinoViewModel.kt", declIdx > 0)
@@ -1144,6 +1148,72 @@ class ElziCryptoTest {
                 "CRITICAL: '$decl' must be declared BEFORE init { } (found at $declIdx vs init at $initIdx)",
                 declIdx < initIdx,
             )
+        }
+    }
+
+    @Test
+    fun `voice waveform generator, voice playback speed cycle, and media governance defaults work cleanly`() {
+        val barsA1 = com.example.data.VoiceWaveformGenerator.barsForMessage("msg_voice_alpha", 20)
+        val barsA2 = com.example.data.VoiceWaveformGenerator.barsForMessage("msg_voice_alpha", 20)
+        val barsB = com.example.data.VoiceWaveformGenerator.barsForMessage("msg_voice_beta", 20)
+
+        assertEquals(20, barsA1.size)
+        assertEquals(barsA1, barsA2)
+        assertNotEquals(barsA1, barsB)
+        assertTrue(barsA1.all { it in 0.20f..1.0f })
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val voiceMgr = com.example.data.VoiceNoteManager(context)
+        assertEquals(1.0f, voiceMgr.playbackSpeed.value, 0.001f)
+        assertEquals(1.5f, voiceMgr.cyclePlaybackSpeed(), 0.001f)
+        assertEquals(2.0f, voiceMgr.cyclePlaybackSpeed(), 0.001f)
+        assertEquals(1.0f, voiceMgr.cyclePlaybackSpeed(), 0.001f)
+        assertFalse(voiceMgr.isRecordingPaused.value)
+        assertNull(voiceMgr.activeVoiceMeta.value)
+
+        val meta = com.example.data.ActiveVoicePlayback(
+            messageId = "msg_v1",
+            chatId = "dm_a_b",
+            chatTitle = "Alice",
+            senderName = "Alice",
+            durationSec = 18,
+        )
+        assertEquals("dm_a_b", meta.chatId)
+        assertEquals(18, meta.durationSec)
+
+        val defaults = PlatformConfig()
+        assertTrue(defaults.allowVoiceNotes)
+        assertTrue(defaults.allowMediaUploads)
+        val restricted = defaults.copy(allowVoiceNotes = false, allowMediaUploads = false)
+        assertFalse(restricted.allowVoiceNotes)
+        assertFalse(restricted.allowMediaUploads)
+    }
+
+    @Test
+    fun `all Firestore model classes pass CustomClassMapper without conflicting getters`() {
+        val mapperClass = Class.forName("com.google.firebase.firestore.util.CustomClassMapper")
+        val convertMethod = mapperClass.getMethod("convertToPlainJavaTypes", Any::class.java)
+
+        val models = listOf<Any>(
+            com.example.data.UserAccount(),
+            com.example.data.StarredMessage(),
+            com.example.data.DirectoryProfile(),
+            com.example.data.ChatThread(
+                chatType = "group",
+                adminOnlyPosting = true,
+                groupSlowModeSeconds = 15L,
+            ),
+            com.example.data.EncryptedMessage(),
+            com.example.data.StatusUpdate(),
+            com.example.data.CallSession(),
+            com.example.data.CallMediaPacket(),
+            com.example.data.UserReport(),
+            PlatformConfig(),
+            AdminAuditEvent(),
+        )
+        models.forEach { model ->
+            val mapped = convertMethod.invoke(null, model)
+            assertTrue("Expected map output for ${model::class.simpleName}", mapped is Map<*, *>)
         }
     }
 }

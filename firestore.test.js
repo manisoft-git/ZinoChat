@@ -641,6 +641,8 @@ test("PlatformConfig: all signed-in users can read global config, ONLY verified 
       maxCallMinutes: 30,
       allowBurnMessages: true,
       allowBroadcasts: true,
+      allowVoiceNotes: false,
+      allowMediaUploads: true,
       maintenanceMode: false,
       suspendedUids: [BOB_UID],
       slowModeSeconds: 15,
@@ -650,6 +652,23 @@ test("PlatformConfig: all signed-in users can read global config, ONLY verified 
       updateUrl: "https://elzi.manisoft.app/download",
       appKillSwitch: false,
       killSwitchMessage: "",
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: ts,
+    })
+  );
+
+  // Invalid type for allowVoiceNotes is rejected server-side
+  await assertFails(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Bad voice flag",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      allowVoiceNotes: "yes",
+      allowMediaUploads: true,
+      maintenanceMode: false,
       updatedBy: "ELZI| • |MANI$OFT",
       updatedAt: ts,
     })

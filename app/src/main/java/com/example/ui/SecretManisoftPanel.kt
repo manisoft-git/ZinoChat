@@ -823,6 +823,20 @@ private fun ManisoftOverviewTab(
                         )
                     )
                 }
+                if (!platformConfig.allowVoiceNotes || !platformConfig.allowMediaUploads) {
+                    val pausedItems = buildList {
+                        if (!platformConfig.allowVoiceNotes) add("Voice Notes")
+                        if (!platformConfig.allowMediaUploads) add("Photos & Files")
+                    }.joinToString(" & ")
+                    add(
+                        RadarAlert(
+                            title = "$pausedItems Paused Globally",
+                            detail = "Restricted for non-owner accounts via Live Feature Governance.",
+                            severityColor = ManisoftBluePalette.WarningAmber,
+                            targetTab = 4,
+                        )
+                    )
+                }
                 if (lockedGroups > 0) {
                     add(
                         RadarAlert(

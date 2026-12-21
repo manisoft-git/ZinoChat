@@ -2002,6 +2002,8 @@ class ElziRepository(
                     "maxCallMinutes" to safeMaxCallMin,
                     "allowBurnMessages" to config.allowBurnMessages,
                     "allowBroadcasts" to config.allowBroadcasts,
+                    "allowVoiceNotes" to config.allowVoiceNotes,
+                    "allowMediaUploads" to config.allowMediaUploads,
                     "maintenanceMode" to config.maintenanceMode,
                     "suspendedUids" to config.suspendedUids.distinct().take(200),
                     "slowModeSeconds" to safeSlowMode,

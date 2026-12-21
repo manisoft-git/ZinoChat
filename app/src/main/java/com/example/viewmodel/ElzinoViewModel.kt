@@ -35,6 +35,7 @@ import com.example.data.UiState
 import com.example.data.UserAccount
 import com.example.data.UserReport
 import com.example.data.VaultStats
+import com.example.data.ActiveVoicePlayback
 import com.example.data.VoiceNoteManager
 import com.example.data.sanitizeLegacyBrandText
 import kotlinx.coroutines.Dispatchers
@@ -120,14 +121,22 @@ class ElziViewModel(
     val remoteCallAudioLevel: StateFlow<Float> = callAudioEngine.remoteAudioLevel
     val callMicHardwareActive: StateFlow<Boolean> = callAudioEngine.micHardwareActive
 
+    val isRecordingPaused: StateFlow<Boolean> = voiceNoteManager.isRecordingPaused
+    val recordingAmplitudes: StateFlow<List<Float>> = voiceNoteManager.recordingAmplitudes
     val playingVoiceMessageId: StateFlow<String?> = voiceNoteManager.playingMessageId
+    val isVoicePlaybackPaused: StateFlow<Boolean> = voiceNoteManager.isPlaybackPaused
     val voicePlaybackSpeed: StateFlow<Float> = voiceNoteManager.playbackSpeed
+    val voicePlaybackProgress: StateFlow<Float> = voiceNoteManager.playbackProgress
+    val voicePlaybackPositionSec: StateFlow<Int> = voiceNoteManager.playbackPositionSec
+    val voicePlaybackDurationSec: StateFlow<Int> = voiceNoteManager.playbackDurationSec
+    val activeVoicePlayback: StateFlow<ActiveVoicePlayback?> = voiceNoteManager.activeVoiceMeta
 
     fun cycleVoicePlaybackSpeed() {
         voiceNoteManager.cyclePlaybackSpeed()
     }
 
     private var recordingTimerJob: Job? = null
+    private var playbackProgressJob: Job? = null
     private var typingDebounceJob: Job? = null
     private var globalSearchJob: Job? = null
     private var callMediaObserverJob: Job? = null
@@ -600,10 +609,14 @@ class ElziViewModel(
         startNotificationWatchers()
         startCallMediaCoordinator()
         startOfflineOutboxAutoFlusher()
+        voiceNoteManager.onPlaybackCompleted = { completedId, completedChatId ->
+            viewModelScope.launch {
+                autoChainNextVoiceNote(completedId, completedChatId)
+            }
+        }
     }
 
     fun selectChat(chatId: String?) {
-        voiceNoteManager.stopPlayback()
         _selectedChatId.value = chatId
         if (!chatId.isNullOrBlank()) {
             notificationManager.cancelChatNotification(chatId)
@@ -611,7 +624,6 @@ class ElziViewModel(
     }
 
     fun jumpToChatMessage(chatId: String, messageId: String) {
-        voiceNoteManager.stopPlayback()
         _pendingJumpToMessageId.value = messageId
         _selectedChatId.value = chatId
         notificationManager.cancelChatNotification(chatId)
@@ -1201,6 +1213,10 @@ class ElziViewModel(
             _statusBanner.value = "Elzi is in temporary maintenance mode"
             return
         }
+        if (!platformConfig.value.allowMediaUploads && !isManisoftAdmin) {
+            _statusBanner.value = "Photo & file uploads are temporarily paused by Mani\$oft"
+            return
+        }
         if (isBlockedByGroupAdminLock(chatItem)) {
             _statusBanner.value = "Only group admins can send messages in this group"
             return
@@ -1237,6 +1253,10 @@ class ElziViewModel(
             _statusBanner.value = "Elzi is in temporary maintenance mode"
             return
         }
+        if (!platformConfig.value.allowMediaUploads && !isManisoftAdmin) {
+            _statusBanner.value = "Photo & file uploads are temporarily paused by Mani\$oft"
+            return
+        }
         if (isBlockedByGroupAdminLock(chatItem)) {
             _statusBanner.value = "Only group admins can send messages in this group"
             return
@@ -1271,6 +1291,10 @@ class ElziViewModel(
         }
         if (platformConfig.value.maintenanceMode && !isManisoftAdmin) {
             _statusBanner.value = "Elzi is in temporary maintenance mode"
+            return
+        }
+        if (!platformConfig.value.allowMediaUploads && !isManisoftAdmin) {
+            _statusBanner.value = "Photo & file uploads are temporarily paused by Mani\$oft"
             return
         }
         if (isBlockedByGroupAdminLock(chatItem)) {
@@ -1310,20 +1334,50 @@ class ElziViewModel(
     // --- VOICE NOTES ---
 
     fun startVoiceRecording() {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        if (platformConfig.value.maintenanceMode && !isManisoftAdmin) {
+            _statusBanner.value = "Elzi is in temporary maintenance mode"
+            return
+        }
+        if (!platformConfig.value.allowVoiceNotes && !isManisoftAdmin) {
+            _statusBanner.value = "Voice notes are temporarily paused by Mani\$oft"
+            return
+        }
+        playbackProgressJob?.cancel()
         voiceNoteManager.startRecording()
             .onSuccess {
                 _isRecordingVoice.value = true
                 _recordingSeconds.value = 0
                 recordingTimerJob?.cancel()
                 recordingTimerJob = viewModelScope.launch {
+                    var activeElapsedMs = 0L
                     while (true) {
-                        delay(1000L)
-                        _recordingSeconds.value += 1
-                        if (_recordingSeconds.value >= 44) break
+                        delay(120L)
+                        if (!voiceNoteManager.isRecordingPaused.value) {
+                            voiceNoteManager.sampleRecordingAmplitude()
+                            activeElapsedMs += 120L
+                            val sec = (activeElapsedMs / 1000L).toInt()
+                            if (sec != _recordingSeconds.value) {
+                                _recordingSeconds.value = sec
+                            }
+                            if (sec >= 44) break
+                        }
                     }
                 }
             }
             .onFailure { _statusBanner.value = it.localizedMessage ?: "Microphone unavailable" }
+    }
+
+    fun togglePauseVoiceRecording() {
+        if (!_isRecordingVoice.value) return
+        if (voiceNoteManager.isRecordingPaused.value) {
+            voiceNoteManager.resumeRecording()
+        } else {
+            voiceNoteManager.pauseRecording()
+        }
     }
 
     fun cancelVoiceRecording() {
@@ -1345,6 +1399,11 @@ class ElziViewModel(
         if (platformConfig.value.maintenanceMode && !isManisoftAdmin) {
             voiceNoteManager.cancelRecording()
             _statusBanner.value = "Elzi is in temporary maintenance mode"
+            return
+        }
+        if (!platformConfig.value.allowVoiceNotes && !isManisoftAdmin) {
+            voiceNoteManager.cancelRecording()
+            _statusBanner.value = "Voice notes are temporarily paused by Mani\$oft"
             return
         }
         if (isBlockedByGroupAdminLock(chatItem)) {
@@ -1381,8 +1440,57 @@ class ElziViewModel(
             _statusBanner.value = "Audio unavailable"
             return
         }
-        voiceNoteManager.togglePlayback(message.id, bytes).onFailure {
-            _statusBanner.value = it.localizedMessage ?: "Could not play voice note"
+        val chatTitle = (chatsState.value as? UiState.Success)?.data
+            ?.firstOrNull { it.thread.id == message.chatId }
+            ?.title
+            ?: message.senderName
+        val meta = ActiveVoicePlayback(
+            messageId = message.id,
+            chatId = message.chatId,
+            chatTitle = chatTitle,
+            senderName = message.senderName.ifBlank { "Voice Note" },
+            durationSec = message.mediaDurationSec.coerceAtLeast(1),
+        )
+        voiceNoteManager.togglePlayback(message.id, bytes, meta)
+            .onSuccess { startPlaybackProgressTicker() }
+            .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not play voice note" }
+    }
+
+    fun togglePauseResumeVoicePlayback() {
+        voiceNoteManager.pauseOrResumePlayback()
+        if (voiceNoteManager.playingMessageId.value != null && !voiceNoteManager.isPlaybackPaused.value) {
+            startPlaybackProgressTicker()
+        }
+    }
+
+    fun seekVoicePlayback(fraction: Float) {
+        voiceNoteManager.seekToFraction(fraction)
+    }
+
+    fun stopVoicePlayback() {
+        playbackProgressJob?.cancel()
+        voiceNoteManager.stopPlayback()
+    }
+
+    private fun startPlaybackProgressTicker() {
+        playbackProgressJob?.cancel()
+        playbackProgressJob = viewModelScope.launch {
+            while (voiceNoteManager.playingMessageId.value != null) {
+                voiceNoteManager.syncPlaybackProgress()
+                delay(120L)
+            }
+        }
+    }
+
+    private fun autoChainNextVoiceNote(completedMessageId: String, completedChatId: String) {
+        if (completedChatId.isBlank() || _selectedChatId.value != completedChatId) return
+        val messages = (activeMessagesState.value as? UiState.Success)?.data ?: return
+        val currentIdx = messages.indexOfFirst { it.id == completedMessageId }
+        if (currentIdx < 0) return
+        // Auto-chain to the very next voice note in sequence (only if immediately next non-deleted message is also a voice note)
+        val nextMsg = messages.drop(currentIdx + 1).firstOrNull { !it.deleted } ?: return
+        if (nextMsg.messageType == "audio" && nextMsg.decryptedMediaBytes != null) {
+            toggleVoiceNotePlayback(nextMsg)
         }
     }
 
@@ -1976,6 +2084,7 @@ class ElziViewModel(
             return
         }
         val me = ownProfile.value ?: return
+        stopVoicePlayback()
         viewModelScope.launch {
             repository.startCall(me.displayName, peerUid, peerName, callType)
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to start call" }
@@ -1983,6 +2092,7 @@ class ElziViewModel(
     }
 
     fun acceptCall(callId: String) {
+        stopVoicePlayback()
         viewModelScope.launch { repository.updateCallStatus(callId, "connected", 0) }
     }
 
@@ -2303,7 +2413,7 @@ class ElziViewModel(
                         if (config.maintenanceMode) add("Maintenance ON")
                         if (config.slowModeSeconds > 0L) add("SlowMode=${config.slowModeSeconds}s")
                         if (config.bannerText.isNotBlank()) add("Banner: \"${config.bannerText.take(60)}\"")
-                        add("Burn=${config.allowBurnMessages}, Stories=${config.allowStories}, Calls=${config.allowCalls}, Video=${config.allowVideoCalls}, MaxCall=${config.maxCallMinutes}m, Broadcasts=${config.allowBroadcasts}")
+                        add("Burn=${config.allowBurnMessages}, Stories=${config.allowStories}, Calls=${config.allowCalls}, Video=${config.allowVideoCalls}, MaxCall=${config.maxCallMinutes}m, Voice=${config.allowVoiceNotes}, Media=${config.allowMediaUploads}, Broadcasts=${config.allowBroadcasts}")
                     }
                     val actionLabel = when {
                         config.appKillSwitch -> "APP_KILL_SWITCH"

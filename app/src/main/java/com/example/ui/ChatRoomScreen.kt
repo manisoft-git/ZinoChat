@@ -26,6 +26,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -185,6 +186,7 @@ import com.example.data.ReplyContext
 import com.example.data.ScheduledMessageStore
 import com.example.data.UiState
 import com.example.data.ViewOnceStore
+import com.example.data.VoiceWaveformGenerator
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.LocalElziColors
 import kotlinx.coroutines.launch
@@ -262,6 +264,15 @@ fun ChatRoomScreen(
     onLeaveGroup: () -> Unit = {},
     onRetryQueuedMessage: (String) -> Unit = {},
     onDiscardQueuedMessage: (String) -> Unit = {},
+    isRecordingPaused: Boolean = false,
+    recordingAmplitudes: List<Float> = emptyList(),
+    isVoicePlaybackPaused: Boolean = false,
+    voicePlaybackProgress: Float = 0f,
+    voicePlaybackPositionSec: Int = 0,
+    onTogglePauseRecording: () -> Unit = {},
+    onSeekVoicePlayback: (Float) -> Unit = {},
+    allowVoiceNotes: Boolean = true,
+    allowMediaUploads: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     if (showBackButton) {
@@ -1173,6 +1184,9 @@ fun ChatRoomScreen(
                                 isGroup = chatItem.isGroup,
                                 isPlayingVoice = playingVoiceMessageId == msg.id,
                                 voicePlaybackSpeed = voicePlaybackSpeed,
+                                isVoicePaused = isVoicePlaybackPaused && playingVoiceMessageId == msg.id,
+                                voicePlaybackProgress = if (playingVoiceMessageId == msg.id) voicePlaybackProgress else 0f,
+                                voicePlaybackPositionSec = if (playingVoiceMessageId == msg.id) voicePlaybackPositionSec else 0,
                                 chatTheme = chatTheme,
                                 fontScale = chatFontSize.scale,
                                 searchQuery = if (isSearchOpen) inChatSearchQuery else "",
@@ -1211,6 +1225,7 @@ fun ChatRoomScreen(
                                 },
                                 onVoicePlayToggle = { onToggleVoicePlayback(msg) },
                                 onCycleVoiceSpeed = onCycleVoiceSpeed,
+                                onSeekVoicePlayback = onSeekVoicePlayback,
                                 onFileSaveClick = {
                                     val bytes = msg.decryptedMediaBytes
                                     if (bytes != null) {
@@ -1613,7 +1628,7 @@ fun ChatRoomScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
@@ -1630,22 +1645,73 @@ fun ChatRoomScreen(
                         modifier = Modifier
                             .size(10.dp)
                             .clip(CircleShape)
-                            .background(ErrorRed)
+                            .background(if (isRecordingPaused) elziColors.offlineAmber else ErrorRed)
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         text = formatDuration(recordingSeconds),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = "Recording voice note…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
+                    // Live microphone amplitude waveform visualizer
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("live_voice_waveform"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        val displayBars = remember(recordingAmplitudes) {
+                            val padded = if (recordingAmplitudes.size >= 18) {
+                                recordingAmplitudes.takeLast(18)
+                            } else {
+                                List(18 - recordingAmplitudes.size) { 0.14f } + recordingAmplitudes
+                            }
+                            padded
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(26.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.5.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            displayBars.forEach { amp ->
+                                val barDp = (4f + amp * 20f).coerceIn(4f, 24f).dp
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(barDp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(
+                                            if (isRecordingPaused) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            }
+                                        )
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (isRecordingPaused) "Paused • Tap mic to resume" else "Recording E2EE voice note…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isRecordingPaused) elziColors.offlineAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(
+                        onClick = onTogglePauseRecording,
+                        modifier = Modifier.testTag("pause_resume_voice_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (isRecordingPaused) Icons.Filled.Mic else Icons.Filled.Pause,
+                            contentDescription = if (isRecordingPaused) "Resume recording" else "Pause recording",
+                            tint = if (isRecordingPaused) MaterialTheme.colorScheme.primary else ErrorRed,
+                        )
+                    }
                     Surface(
                         modifier = Modifier
                             .size(48.dp)
@@ -1753,20 +1819,28 @@ fun ChatRoomScreen(
                                 onDismissRequest = { showAttachMenu = false },
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Photo from Gallery") },
+                                    text = { Text(if (allowMediaUploads) "Photo from Gallery" else "Photo (Paused by Mani\$oft)") },
                                     leadingIcon = { Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                     onClick = {
                                         showAttachMenu = false
+                                        if (!allowMediaUploads) {
+                                            onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
+                                            return@DropdownMenuItem
+                                        }
                                         photoPickerLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Camera Snapshot") },
+                                    text = { Text(if (allowMediaUploads) "Camera Snapshot" else "Camera (Paused by Mani\$oft)") },
                                     leadingIcon = { Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                     onClick = {
                                         showAttachMenu = false
+                                        if (!allowMediaUploads) {
+                                            onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
+                                            return@DropdownMenuItem
+                                        }
                                         val granted = ContextCompat.checkSelfPermission(
                                             context,
                                             Manifest.permission.CAMERA,
@@ -1779,10 +1853,14 @@ fun ChatRoomScreen(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Document") },
+                                    text = { Text(if (allowMediaUploads) "Document" else "Document (Paused by Mani\$oft)") },
                                     leadingIcon = { Icon(Icons.Filled.InsertDriveFile, contentDescription = null, tint = elziColors.goldBadge) },
                                     onClick = {
                                         showAttachMenu = false
+                                        if (!allowMediaUploads) {
+                                            onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
+                                            return@DropdownMenuItem
+                                        }
                                         documentPickerLauncher.launch(arrayOf("*/*"))
                                     },
                                 )
@@ -2085,6 +2163,10 @@ fun ChatRoomScreen(
                                     )
                                     .clickable(enabled = !isSendingMedia) {
                                         showEmojiStickerTray = false
+                                        if (!allowVoiceNotes) {
+                                            onShowMessage("Voice notes are temporarily paused by Mani\$oft")
+                                            return@clickable
+                                        }
                                         val hasPermission = ContextCompat.checkSelfPermission(
                                             context,
                                             Manifest.permission.RECORD_AUDIO
@@ -2846,6 +2928,9 @@ private fun MessageBubble(
     isGroup: Boolean,
     isPlayingVoice: Boolean,
     voicePlaybackSpeed: Float,
+    isVoicePaused: Boolean = false,
+    voicePlaybackProgress: Float = 0f,
+    voicePlaybackPositionSec: Int = 0,
     chatTheme: ChatMoodTheme,
     fontScale: Float,
     searchQuery: String,
@@ -2865,6 +2950,7 @@ private fun MessageBubble(
     onImageClick: () -> Unit,
     onVoicePlayToggle: () -> Unit,
     onCycleVoiceSpeed: () -> Unit,
+    onSeekVoicePlayback: (Float) -> Unit = {},
     onFileSaveClick: () -> Unit,
     onReactionClick: (String) -> Unit,
     onToggleChecklistItem: (Int) -> Unit,
@@ -3303,14 +3389,17 @@ private fun MessageBubble(
                             }
 
                             "audio" -> {
-                                val waveformHeights = remember(message.id) {
-                                    listOf(10, 18, 14, 24, 20, 12, 26, 16, 22, 14, 18, 10, 20, 16)
+                                val waveformBars = remember(message.id) {
+                                    VoiceWaveformGenerator.barsForMessage(message.id, 20)
                                 }
                                 val speedLabel = when (voicePlaybackSpeed) {
                                     1.5f -> "1.5x"
                                     2.0f -> "2x"
                                     else -> "1x"
                                 }
+                                val isActivelyPlaying = isPlayingVoice && !isVoicePaused
+                                val totalDuration = message.mediaDurationSec.coerceAtLeast(1)
+                                val elapsedSec = voicePlaybackPositionSec.coerceIn(0, totalDuration)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -3322,46 +3411,75 @@ private fun MessageBubble(
                                             .minimumInteractiveComponentSize()
                                             .size(40.dp)
                                             .clip(CircleShape)
-                                            .clickable(onClick = onVoicePlayToggle),
+                                            .clickable(onClick = onVoicePlayToggle)
+                                            .testTag("voice_play_toggle_${message.id}"),
                                         shape = CircleShape,
                                         color = if (isOutgoing) Color.White else MaterialTheme.colorScheme.primary,
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
-                                                imageVector = if (isPlayingVoice) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                                contentDescription = if (isPlayingVoice) "Pause voice note" else "Play voice note",
+                                                imageVector = if (isActivelyPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                contentDescription = if (isActivelyPlaying) "Pause voice note" else "Play voice note",
                                                 tint = if (isOutgoing) chatTheme.outgoingEnd else Color.White,
                                             )
                                         }
                                     }
                                     Spacer(Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(30.dp)
+                                                .pointerInput(message.id, isPlayingVoice) {
+                                                    detectTapGestures { offset ->
+                                                        val fraction = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 0.99f)
+                                                        if (isPlayingVoice) {
+                                                            onSeekVoicePlayback(fraction)
+                                                        } else {
+                                                            onVoicePlayToggle()
+                                                        }
+                                                    }
+                                                }
+                                                .testTag("voice_waveform_${message.id}"),
+                                            contentAlignment = Alignment.CenterStart,
                                         ) {
-                                            waveformHeights.forEach { h ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .width(3.dp)
-                                                        .height(h.dp)
-                                                        .clip(RoundedCornerShape(2.dp))
-                                                        .background(
-                                                            when {
-                                                                isOutgoing -> Color.White.copy(alpha = if (isPlayingVoice) 1f else 0.72f)
-                                                                isPlayingVoice -> MaterialTheme.colorScheme.primary
-                                                                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                                                            }
-                                                        )
-                                                )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                waveformBars.forEachIndexed { idx, norm ->
+                                                    val barFraction = idx.toFloat() / waveformBars.size.toFloat()
+                                                    val isPassed = isPlayingVoice && barFraction <= voicePlaybackProgress
+                                                    val barHeightDp = (6f + norm * 20f).dp
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .height(barHeightDp)
+                                                            .clip(RoundedCornerShape(2.dp))
+                                                            .background(
+                                                                when {
+                                                                    isOutgoing && isPassed -> Color.White
+                                                                    isOutgoing -> Color.White.copy(alpha = 0.48f)
+                                                                    isPassed -> MaterialTheme.colorScheme.primary
+                                                                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
+                                                                }
+                                                            )
+                                                    )
+                                                }
                                             }
                                         }
-                                        Spacer(Modifier.height(4.dp))
+                                        Spacer(Modifier.height(3.dp))
                                         Text(
-                                            text = if (isPlayingVoice) "Playing • ${formatDuration(message.mediaDurationSec)}"
-                                            else "Voice message • ${formatDuration(message.mediaDurationSec)}",
+                                            text = when {
+                                                isActivelyPlaying -> "${formatDuration(elapsedSec)} / ${formatDuration(totalDuration)} • Tap bars to seek"
+                                                isPlayingVoice && isVoicePaused -> "Paused • ${formatDuration(elapsedSec)} / ${formatDuration(totalDuration)}"
+                                                else -> "Voice message • ${formatDuration(totalDuration)}"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = secondaryBubbleTextColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     Spacer(Modifier.width(6.dp))

@@ -993,7 +993,6 @@ fun MinimizedCallFloatingBar(
         shadowElevation = 10.dp,
         modifier = modifier
             .fillMaxWidth()
-            .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag("minimized_call_bar"),
     ) {
