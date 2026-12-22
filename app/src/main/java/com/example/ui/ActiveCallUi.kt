@@ -65,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +77,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -187,6 +189,15 @@ fun ActiveCallOverlay(
         label = "call_aura_scale",
     )
 
+    val currentView = LocalView.current
+    DisposableEffect(currentView) {
+        val prevKeepScreenOn = currentView.keepScreenOn
+        currentView.keepScreenOn = true
+        onDispose {
+            currentView.keepScreenOn = prevKeepScreenOn
+        }
+    }
+
     Dialog(
         onDismissRequest = {
             if (isConnected || !isIncoming) {
@@ -205,9 +216,10 @@ fun ActiveCallOverlay(
                 )
         ) {
             // Layer 1: Full-screen Remote E2EE Video Canvas when in Video Call
-            if (isVideoCall && isConnected && remoteVideoBitmap != null && callLiveState.peerCameraOn) {
+            val safeRemoteBitmap = remoteVideoBitmap?.takeIf { !it.isRecycled }
+            if (isVideoCall && isConnected && safeRemoteBitmap != null && callLiveState.peerCameraOn) {
                 Image(
-                    bitmap = remoteVideoBitmap.asImageBitmap(),
+                    bitmap = safeRemoteBitmap.asImageBitmap(),
                     contentDescription = "Live encrypted video from $peerName",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -875,15 +887,21 @@ fun CallCameraPreview(
         }
     }
     var cameraError by remember { mutableStateOf(false) }
+    val latestStreamingEnabled by rememberUpdatedState(isStreamingEnabled)
+    val latestDataSaverEnabled by rememberUpdatedState(dataSaverEnabled)
+    val latestOnFrameEncoded by rememberUpdatedState(onFrameEncoded)
 
-    DisposableEffect(lifecycleOwner, isFrontCamera, isStreamingEnabled, dataSaverEnabled) {
+    DisposableEffect(lifecycleOwner, isFrontCamera) {
         val executor = Executors.newSingleThreadExecutor()
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         var boundProvider: ProcessCameraProvider? = null
+        var disposed = false
 
         val listener = Runnable {
+            if (disposed || executor.isShutdown) return@Runnable
             try {
                 val provider = cameraProviderFuture.get()
+                if (disposed || executor.isShutdown) return@Runnable
                 boundProvider = provider
                 val requestedSelector = if (isFrontCamera) {
                     CameraSelector.DEFAULT_FRONT_CAMERA
@@ -911,22 +929,24 @@ fun CallCameraPreview(
                         var lastAnalyzedMs = 0L
                         imageAnalysis.setAnalyzer(executor) { imageProxy ->
                             try {
-                                if (isStreamingEnabled) {
+                                if (!disposed && latestStreamingEnabled) {
                                     val now = System.currentTimeMillis()
                                     if (now - lastAnalyzedMs >= 260L) {
                                         lastAnalyzedMs = now
                                         val encoded = CallVideoCodec.encodeImageProxyToJpeg(
                                             image = imageProxy,
                                             mirrorHorizontally = isUsingFront,
-                                            dataSaver = dataSaverEnabled,
+                                            dataSaver = latestDataSaverEnabled,
                                         )
-                                        if (encoded != null) {
-                                            onFrameEncoded(encoded)
+                                        if (encoded != null && !disposed) {
+                                            latestOnFrameEncoded(encoded)
                                         }
                                     }
                                 }
+                            } catch (_: Throwable) {
+                                // Skip single bad camera frame without terminating the call
                             } finally {
-                                imageProxy.close()
+                                runCatching { imageProxy.close() }
                             }
                         }
                     }
@@ -934,7 +954,7 @@ fun CallCameraPreview(
                 provider.unbindAll()
                 provider.bindToLifecycle(lifecycleOwner, resolvedSelector, preview, analysis)
                 cameraError = false
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 cameraError = true
             }
         }
@@ -942,8 +962,9 @@ fun CallCameraPreview(
         cameraProviderFuture.addListener(listener, ContextCompat.getMainExecutor(context))
 
         onDispose {
+            disposed = true
             runCatching { boundProvider?.unbindAll() }
-            runCatching { executor.shutdown() }
+            runCatching { executor.shutdownNow() }
         }
     }
 

@@ -223,6 +223,8 @@ private fun AuthenticatedElziShell(
     val adminUsers by viewModel.adminDirectoryUsers.collectAsStateWithLifecycle()
     val adminGroups by viewModel.adminGroups.collectAsStateWithLifecycle()
     val adminAllCalls by viewModel.adminAllCalls.collectAsStateWithLifecycle()
+    val myCallInvites by viewModel.myCallInvites.collectAsStateWithLifecycle()
+    val adminCallInvites by viewModel.adminCallInvites.collectAsStateWithLifecycle()
     val userReports by viewModel.userReports.collectAsStateWithLifecycle()
     val statusesState by viewModel.statusesState.collectAsStateWithLifecycle()
     val callsState by viewModel.callsState.collectAsStateWithLifecycle()
@@ -259,6 +261,12 @@ private fun AuthenticatedElziShell(
     val identityKeys by viewModel.identityKeys.collectAsStateWithLifecycle()
     val platformConfig by viewModel.platformConfig.collectAsStateWithLifecycle()
     val adminAuditLogs by viewModel.adminAuditLogs.collectAsStateWithLifecycle()
+    val adminGroupInvites by viewModel.adminGroupInvites.collectAsStateWithLifecycle()
+    val adminChannels by viewModel.adminChannels.collectAsStateWithLifecycle()
+    val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
+    val activeChannelId by viewModel.activeChannelId.collectAsStateWithLifecycle()
+    val activeChannelPostsState by viewModel.activeChannelPostsState.collectAsStateWithLifecycle()
+    val isPublishingChannelPost by viewModel.isPublishingChannelPost.collectAsStateWithLifecycle()
     val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
     val isSearchingGlobal by viewModel.isSearchingGlobal.collectAsStateWithLifecycle()
     val pendingJumpToMessageId by viewModel.pendingJumpToMessageId.collectAsStateWithLifecycle()
@@ -272,9 +280,11 @@ private fun AuthenticatedElziShell(
 
     var currentTab by remember { mutableStateOf(ElziTab.CHATS) }
     var showNewChatSheet by remember { mutableStateOf(false) }
+    var showJoinGroupSheet by remember { mutableStateOf(false) }
     var showStarredDialog by remember { mutableStateOf(false) }
     var showSecretPinGate by remember { mutableStateOf(false) }
     var showSecretPanel by remember { mutableStateOf(false) }
+    var showCreateOfficialChannelSheet by remember { mutableStateOf(false) }
     var dismissedOnboardingLocally by remember(currentUserId) { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -476,6 +486,36 @@ private fun AuthenticatedElziShell(
                 viewModel.sendVideoFromUri(openChat, uri, caption, startMs, endMs, reply)
             },
             onResolveEncryptedVideoFile = { msg -> viewModel.resolveEncryptedVideoFile(openChat, msg) },
+            sharedPins = remember(openChat.thread.pinnedMessages, openChat.thread.id, openChat.peerPublicKey) {
+                viewModel.decryptSharedPins(openChat)
+            },
+            allowSharedPins = platformConfig.allowSharedPins || viewModel.isManisoftAdmin,
+            maxPinnedMessages = platformConfig.effectiveMaxPinnedMessages,
+            onPinMessageShared = { msg, durationHours ->
+                viewModel.pinMessageShared(openChat, msg, durationHours)
+            },
+            onUnpinMessageShared = { messageId ->
+                viewModel.unpinMessageShared(openChat, messageId)
+            },
+            allowGroupInvites = platformConfig.allowGroupInvites || viewModel.isManisoftAdmin,
+            onLookupGroupInvite = { rawCode, cb ->
+                viewModel.lookupGroupInvite(rawCode, cb)
+            },
+            onCreateOrRotateGroupInvite = { maxUses, durationHours, cb ->
+                viewModel.createOrRotateGroupInvite(openChat.thread, maxUses, durationHours, cb)
+            },
+            onRevokeGroupInvite = { onDone ->
+                viewModel.revokeGroupInvite(openChat.thread, onDone)
+            },
+            onSendContactCard = { profile, reply ->
+                viewModel.sendContactCard(openChat, profile, reply)
+            },
+            onOpenContactCardChat = { card ->
+                viewModel.openDirectChatFromContactCard(card)
+            },
+            onCallContactCard = { card ->
+                viewModel.startCall(card.userId, card.displayName, "voice")
+            },
             modifier = modifier,
         )
     }
@@ -678,6 +718,7 @@ private fun AuthenticatedElziShell(
                                         globalSearchResults = globalSearchResults,
                                         isSearchingGlobal = isSearchingGlobal,
                                         onJumpToMessage = { chatId, msgId -> viewModel.jumpToChatMessage(chatId, msgId) },
+                                        onOpenJoinGroup = { showJoinGroupSheet = true },
                                     )
 
                                     ElziTab.UPDATES -> UpdatesScreen(
@@ -697,6 +738,12 @@ private fun AuthenticatedElziShell(
                                         onToggleStatusReaction = viewModel::toggleStatusReaction,
                                         onReplyToStatus = viewModel::replyToStatus,
                                         onDeleteStatus = viewModel::deleteStatus,
+                                        channelsState = channelsState,
+                                        isOwnerAdmin = viewModel.isManisoftAdmin,
+                                        allowChannels = platformConfig.allowChannels || viewModel.isManisoftAdmin,
+                                        onOpenChannel = { ch -> viewModel.openChannel(ch.id) },
+                                        onToggleFollowChannel = viewModel::toggleFollowChannel,
+                                        onCreateChannel = viewModel::createChannel,
                                     )
 
                                     ElziTab.CALLS -> CallsScreen(
@@ -704,6 +751,14 @@ private fun AuthenticatedElziShell(
                                         directoryState = directoryState,
                                         currentUserId = currentUserId,
                                         onStartCall = viewModel::startCall,
+                                        myCallInvites = myCallInvites,
+                                        allowCallLinks = (platformConfig.allowCalls && platformConfig.allowCallLinks) || viewModel.isManisoftAdmin,
+                                        allowVideoCalls = platformConfig.allowVideoCalls || viewModel.isManisoftAdmin,
+                                        onCreateCallInvite = viewModel::createCallInvite,
+                                        onLookupCallInvite = viewModel::lookupCallInvite,
+                                        onJoinCallByInvite = viewModel::joinCallByInvite,
+                                        onRevokeCallInvite = { inv -> viewModel.revokeCallInvite(inv, isAdminAction = false) },
+                                        onShowMessage = viewModel::showBanner,
                                     )
 
                                     ElziTab.SETTINGS -> Unit
@@ -876,6 +931,7 @@ private fun AuthenticatedElziShell(
                                     globalSearchResults = globalSearchResults,
                                     isSearchingGlobal = isSearchingGlobal,
                                     onJumpToMessage = { chatId, msgId -> viewModel.jumpToChatMessage(chatId, msgId) },
+                                    onOpenJoinGroup = { showJoinGroupSheet = true },
                                 )
 
                                 ElziTab.UPDATES -> UpdatesScreen(
@@ -895,6 +951,12 @@ private fun AuthenticatedElziShell(
                                     onToggleStatusReaction = viewModel::toggleStatusReaction,
                                     onReplyToStatus = viewModel::replyToStatus,
                                     onDeleteStatus = viewModel::deleteStatus,
+                                    channelsState = channelsState,
+                                    isOwnerAdmin = viewModel.isManisoftAdmin,
+                                    allowChannels = platformConfig.allowChannels || viewModel.isManisoftAdmin,
+                                    onOpenChannel = { ch -> viewModel.openChannel(ch.id) },
+                                    onToggleFollowChannel = viewModel::toggleFollowChannel,
+                                    onCreateChannel = viewModel::createChannel,
                                 )
 
                                 ElziTab.CALLS -> CallsScreen(
@@ -902,6 +964,14 @@ private fun AuthenticatedElziShell(
                                     directoryState = directoryState,
                                     currentUserId = currentUserId,
                                     onStartCall = viewModel::startCall,
+                                    myCallInvites = myCallInvites,
+                                    allowCallLinks = (platformConfig.allowCalls && platformConfig.allowCallLinks) || viewModel.isManisoftAdmin,
+                                    allowVideoCalls = platformConfig.allowVideoCalls || viewModel.isManisoftAdmin,
+                                    onCreateCallInvite = viewModel::createCallInvite,
+                                    onLookupCallInvite = viewModel::lookupCallInvite,
+                                    onJoinCallByInvite = viewModel::joinCallByInvite,
+                                    onRevokeCallInvite = { inv -> viewModel.revokeCallInvite(inv, isAdminAction = false) },
+                                    onShowMessage = viewModel::showBanner,
                                 )
 
                                 ElziTab.SETTINGS -> SettingsScreen(
@@ -1060,6 +1130,30 @@ private fun AuthenticatedElziShell(
         )
     }
 
+    if (showJoinGroupSheet) {
+        val existingGroupIds = remember(allChatsList) {
+            allChatsList.filter { it.isGroup }.map { it.thread.id }.toSet()
+        }
+        JoinGroupByInviteSheet(
+            allowGroupInvites = platformConfig.allowGroupInvites || viewModel.isManisoftAdmin,
+            existingGroupChatIds = existingGroupIds,
+            onLookupInvite = viewModel::lookupGroupInvite,
+            onJoinGroup = { invite, onRes ->
+                viewModel.joinGroupByInvite(invite) { res ->
+                    if (res.isSuccess) {
+                        currentTab = ElziTab.CHATS
+                    }
+                    onRes(res)
+                }
+            },
+            onOpenExistingGroup = { chatId ->
+                currentTab = ElziTab.CHATS
+                viewModel.selectChat(chatId)
+            },
+            onDismiss = { showJoinGroupSheet = false },
+        )
+    }
+
     if (showStarredDialog) {
         StarredMessagesDialog(
             starredMessages = starredMessages,
@@ -1094,7 +1188,10 @@ private fun AuthenticatedElziShell(
             vaultStats = vaultStats,
             allUsers = adminUsers,
             adminGroups = adminGroups,
+            adminGroupInvites = adminGroupInvites,
+            adminChannels = adminChannels,
             adminCalls = adminAllCalls,
+            adminCallInvites = adminCallInvites,
             userReports = userReports,
             activeStatuses = activeStatusesList,
             rawCipherRecords = rawCipherRecords,
@@ -1107,9 +1204,19 @@ private fun AuthenticatedElziShell(
             onToggleGroupLock = { group, _ -> viewModel.adminToggleGroupLock(group) },
             onSetGroupSlowMode = viewModel::adminSetGroupSlowMode,
             onRemoveGroupMember = viewModel::adminRemoveGroupMember,
+            onRevokeGroupInvite = viewModel::adminRevokeGroupInvite,
             onDissolveGroup = viewModel::adminDissolveGroup,
+            onCreateOfficialChannel = { showCreateOfficialChannelSheet = true },
+            onOpenChannelFeed = { ch ->
+                showSecretPanel = false
+                viewModel.openChannel(ch.id)
+            },
+            onToggleChannelVerified = viewModel::adminToggleChannelVerified,
+            onToggleChannelSuspended = viewModel::adminToggleChannelSuspended,
+            onDeleteChannel = viewModel::deleteChannel,
             onForceEndCall = viewModel::adminForceEndCall,
             onForceEndAllLiveCalls = viewModel::adminForceEndAllLiveCalls,
+            onRevokeCallInvite = { inv -> viewModel.revokeCallInvite(inv, isAdminAction = true) },
             onSendOfficialMessage = viewModel::adminSendOfficialMessage,
             onBroadcastOfficialMessage = viewModel::adminBroadcastOfficialMessage,
             onPostOfficialStatus = viewModel::adminPostOfficialStatus,
@@ -1120,6 +1227,42 @@ private fun AuthenticatedElziShell(
             onDeleteAuditLog = viewModel::adminDeleteAuditLog,
             onSaveSecretSettings = viewModel::updateSecretPanelSettings,
             onDismiss = { showSecretPanel = false },
+        )
+    }
+
+    if (showCreateOfficialChannelSheet) {
+        CreateChannelSheet(
+            isOwnerAdmin = viewModel.isManisoftAdmin,
+            defaultOfficial = true,
+            onCreate = { name, handle, description, category, accentColor, asOfficial ->
+                viewModel.createChannel(name, handle, description, category, accentColor, asOfficial)
+                showCreateOfficialChannelSheet = false
+            },
+            onDismiss = { showCreateOfficialChannelSheet = false },
+        )
+    }
+
+    val openChannel = remember(activeChannelId, adminChannels, channelsState) {
+        val targetId = activeChannelId ?: return@remember null
+        adminChannels.firstOrNull { it.id == targetId }
+            ?: (channelsState as? UiState.Success)?.data?.firstOrNull { it.id == targetId }
+    }
+    if (openChannel != null) {
+        ChannelFeedOverlayDialog(
+            channel = openChannel,
+            postsState = activeChannelPostsState,
+            currentUserId = currentUserId,
+            isOwnerAdmin = viewModel.isManisoftAdmin,
+            isPublishing = isPublishingChannelPost,
+            allowChannels = platformConfig.allowChannels || viewModel.isManisoftAdmin,
+            onToggleFollow = { viewModel.toggleFollowChannel(openChannel) },
+            onPublishPost = { text, uri -> viewModel.publishChannelPost(openChannel, text, uri) },
+            onToggleReaction = { post, emoji -> viewModel.toggleChannelPostReaction(openChannel.id, post, emoji) },
+            onMarkPostViewed = { post -> viewModel.markChannelPostViewed(openChannel.id, post) },
+            onPinPost = { post -> viewModel.pinChannelPost(openChannel, post) },
+            onDeletePost = { post -> viewModel.deleteChannelPost(openChannel, post) },
+            onDeleteChannel = { viewModel.deleteChannel(openChannel) },
+            onDismiss = { viewModel.openChannel(null) },
         )
     }
 

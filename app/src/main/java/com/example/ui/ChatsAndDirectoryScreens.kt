@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -113,6 +114,7 @@ fun ChatsListPane(
     globalSearchResults: List<GlobalSearchMatch> = emptyList(),
     isSearchingGlobal: Boolean = false,
     onJumpToMessage: (chatId: String, messageId: String) -> Unit = { chatId, _ -> onSelectChat(chatId) },
+    onOpenJoinGroup: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -224,6 +226,18 @@ fun ChatsListPane(
                             Icon(
                                 imageVector = Icons.Filled.DoneAll,
                                 contentDescription = "Mark all ${unreadChatsNow.size} unread chats as read",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    if (onOpenJoinGroup != null) {
+                        IconButton(
+                            onClick = onOpenJoinGroup,
+                            modifier = Modifier.testTag("open_join_group_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.GroupAdd,
+                                contentDescription = "Join group with invite pass",
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }

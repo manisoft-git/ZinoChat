@@ -26,6 +26,7 @@ private const val QUIZ_PREFIX = "[ELZI_QUIZ_V1]"
 private const val VIEWONCE_PREFIX = "[ELZI_VIEWONCE_V1]|"
 private const val BURN_PREFIX = "[ELZI_BURN_V1]|"
 private const val WHISPER_PREFIX = "[ELZI_WHISPER_V1]|"
+private const val CONTACT_CARD_PREFIX = "[ELZI_CONTACT_V1]|"
 private const val POLL_VOTE_PREFIX = "poll:"
 private const val RSVP_PREFIX = "rsvp:"
 private const val QUIZ_ANS_PREFIX = "quiz:"
@@ -101,6 +102,15 @@ data class ElziQuiz(
 data class ElziBurnMessage(
     val durationSec: Int,
     val secretText: String,
+)
+
+data class ElziContactCard(
+    val userId: String,
+    val displayName: String,
+    val handle: String,
+    val avatarColor: Int,
+    val keyFingerprint: String,
+    val statusBio: String,
 )
 
 val ElziStickerCatalog: List<ElziSticker> = listOf(
@@ -508,6 +518,47 @@ object ElziMessageFormatter {
         return ElziBurnMessage(durationSec = duration, secretText = secret)
     }
 
+    // --- ENCRYPTED VERIFIED CONTACT CARDS (ZERO RAW PHONE / EMAIL PII) ---
+
+    fun encodeContactCard(
+        userId: String,
+        displayName: String,
+        handle: String,
+        avatarColor: Int,
+        keyFingerprint: String,
+        statusBio: String = "",
+    ): String {
+        fun clean(s: String, max: Int) = s.replace("|", " ").replace("\n", " ").trim().take(max)
+        val safeUid = clean(userId, 128)
+        val safeName = clean(displayName, 60).ifBlank { "Elzi Contact" }
+        val safeHandle = clean(handle.removePrefix("@"), 32).ifBlank { "elzi_user" }
+        val safeColor = avatarColor.coerceIn(0, 7)
+        val safeFp = clean(keyFingerprint, 64)
+        val safeBio = clean(statusBio, 120)
+        return "$CONTACT_CARD_PREFIX$safeUid|$safeName|$safeHandle|$safeColor|$safeFp|$safeBio"
+    }
+
+    fun parseContactCard(plaintext: String): ElziContactCard? {
+        if (!plaintext.startsWith(CONTACT_CARD_PREFIX)) return null
+        val parts = plaintext.removePrefix(CONTACT_CARD_PREFIX).split("|", limit = 6)
+        if (parts.size < 5) return null
+        val uid = parts[0].trim()
+        val name = parts[1].trim()
+        val handle = parts[2].trim().removePrefix("@")
+        val color = parts[3].trim().toIntOrNull()?.coerceIn(0, 7) ?: 0
+        val fp = parts[4].trim()
+        val bio = parts.getOrNull(5)?.trim().orEmpty()
+        if (uid.isEmpty() || name.isEmpty()) return null
+        return ElziContactCard(
+            userId = uid,
+            displayName = name,
+            handle = handle.ifBlank { "elzi_user" },
+            avatarColor = color,
+            keyFingerprint = fp,
+            statusBio = bio,
+        )
+    }
+
     // --- CHAT TRANSCRIPT EXPORT ---
 
     fun formatExportTranscript(chatTitle: String, messages: List<DecryptedMessage>): String {
@@ -554,6 +605,7 @@ object ElziMessageFormatter {
         if (parsePoll(plaintext) != null) return listOf("Voted! ✅", "Great options", "Let's decide soon")
         if (parseChecklist(plaintext) != null) return listOf("On it! ✅", "Added mine", "All done!")
         if (parseWhisper(plaintext) != null) return listOf("Ooh! 🤫", "Got it 👀", "Haha love this")
+        if (parseContactCard(plaintext) != null) return listOf("Thanks for sharing! 🙌", "Messaging them now 💬", "Saved! ✨")
         when (messageType) {
             "image" -> return listOf("Love this! ❤️", "So cute! ✨", "Amazing shot!")
             "audio" -> return listOf("Listening now 🎧", "Got it! 👍", "Haha 😂")
@@ -609,6 +661,9 @@ object ElziMessageFormatter {
         parseBurnMessage(decryptedText)?.let { burn ->
             return "\uD83D\uDD25 Self-destructing message (${burn.durationSec}s)"
         }
+        parseContactCard(decryptedText)?.let { card ->
+            return "\uD83D\uDC64 Contact: ${card.displayName} (@${card.handle})"
+        }
         if (parseWhisper(decryptedText) != null) {
             return "\uD83E\uDD2B Secret whisper (tap to reveal)"
         }
@@ -649,11 +704,53 @@ object ElziMessageFormatter {
         return SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(timestampMs))
     }
 
-    // --- RICH MARKDOWN + CLICKABLE LINKS + SEARCH HIGHLIGHT ---
+    // --- RICH MARKDOWN + CLICKABLE LINKS + @MENTIONS + SEARCH HIGHLIGHT ---
 
     private val tokenRegex = Regex(
-        """(https?://[^\s<>()]+)|`([^`\n]+)`|\*([^*\n]+)\*|_([^_\n]+)_|~([^~\n]+)~"""
+        """(https?://[^\s<>()]+)|`([^`\n]+)`|\*([^*\n]+)\*|_([^_\n]+)_|~([^~\n]+)~|(?<![A-Za-z0-9_.])(@[A-Za-z0-9_.-]{2,32})"""
     )
+
+    private val activeMentionRegex = Regex("""(?:^|\s)@([A-Za-z0-9_.-]{0,24})$""")
+
+    /**
+     * If the user is currently typing an @mention at the end of [draft], returns the query token
+     * after '@' (empty string when just "@" was typed); otherwise null.
+     */
+    fun extractActiveMentionQuery(draft: String): String? {
+        val match = activeMentionRegex.find(draft) ?: return null
+        return match.groupValues[1]
+    }
+
+    /**
+     * Replaces the active trailing "@query" token in [draft] with "@cleanToken ".
+     */
+    fun applyMentionToDraft(draft: String, rawToken: String): String {
+        val cleanToken = rawToken.trim()
+            .removePrefix("@")
+            .replace(Regex("""\s+"""), "_")
+            .replace(Regex("""[^A-Za-z0-9_.-]"""), "")
+            .take(32)
+        if (cleanToken.isEmpty()) return draft
+        val match = activeMentionRegex.find(draft) ?: return "$draft@$cleanToken "
+        val atIndex = draft.lastIndexOf('@')
+        if (atIndex < 0) return "$draft@$cleanToken "
+        return draft.substring(0, atIndex) + "@$cleanToken "
+    }
+
+    /**
+     * Formats remaining pin expiry duration into a crisp human label (e.g. "23h left", "6d left", "Pinned").
+     */
+    fun formatPinExpiryLabel(expiresAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (expiresAtMs <= 0L) return "Pinned"
+        val remainingMs = expiresAtMs - nowMs
+        if (remainingMs <= 0L) return "Expired"
+        val hours = remainingMs / 3_600_000L
+        return when {
+            hours >= 48L -> "${hours / 24L}d left"
+            hours >= 1L -> "${hours}h left"
+            else -> "${((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)}m left"
+        }
+    }
 
     fun formatRichMessageText(
         rawText: String,
@@ -674,6 +771,7 @@ object ElziMessageFormatter {
                 val bold = match.groups[3]?.value
                 val italic = match.groups[4]?.value
                 val strike = match.groups[5]?.value
+                val mention = match.groups[6]?.value
 
                 when {
                     url != null -> {
@@ -720,6 +818,19 @@ object ElziMessageFormatter {
                         val start = length
                         append(strike)
                         addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), start, length)
+                    }
+                    mention != null -> {
+                        val start = length
+                        append(mention)
+                        addStyle(
+                            SpanStyle(
+                                color = linkColor,
+                                background = codeBackground,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            start = start,
+                            end = length,
+                        )
                     }
                 }
                 cursor = match.range.last + 1

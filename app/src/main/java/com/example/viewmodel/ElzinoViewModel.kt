@@ -3,23 +3,30 @@ package com.example.viewmodel
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.crypto.ElziCryptoManager
 import com.example.crypto.IdentityKeyBundle
+import com.example.data.BroadcastChannel
+import com.example.data.CallInvite
 import com.example.data.CallLiveState
 import com.example.data.CallSession
 import com.example.data.CallVideoCodec
+import com.example.data.ChannelPost
 import com.example.data.ChatListItem
 import com.example.data.ChatThread
 import com.example.data.DecryptedMessage
+import com.example.data.DecryptedPinnedMessage
 import com.example.data.DirectoryProfile
 import com.example.data.ElziCallAudioEngine
+import com.example.data.ElziContactCard
 import com.example.data.ElziMessageFormatter
 import com.example.data.ElziNotificationManager
 import com.example.data.ElziRepository
 import com.example.data.GhostPrivacyStore
+import com.example.data.GroupInvite
 import com.example.data.MANISOFT_ADMIN_EMAIL
 import com.example.data.MediaProcessor
 import com.example.data.NetworkMonitor
@@ -29,6 +36,7 @@ import com.example.data.PlatformConfig
 import com.example.data.QueuedOutboxMessage
 import com.example.data.RawCipherRecord
 import com.example.data.ReplyContext
+import com.example.data.SharedPinnedMessage
 import com.example.data.StarredMessage
 import com.example.data.StatusUpdate
 import com.example.data.UiState
@@ -66,6 +74,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.crypto.SecretKey
@@ -358,9 +367,21 @@ class ElziViewModel(
         repository.observeAllGroupsForAdmin(currentUserId, isManisoftAdmin)
             .safeCatchDefault(emptyList(), "adminGroups")
 
+    val adminGroupInvites: StateFlow<List<GroupInvite>> =
+        repository.observeAllGroupInvitesForAdmin(currentUserId, isManisoftAdmin)
+            .safeCatchDefault(emptyList(), "adminGroupInvites")
+
     val adminAllCalls: StateFlow<List<CallSession>> =
         repository.observeAllCallsForAdmin(currentUserId, isManisoftAdmin)
             .safeCatchDefault(emptyList(), "adminAllCalls")
+
+    val myCallInvites: StateFlow<List<CallInvite>> =
+        repository.observeMyCallInvites(currentUserId)
+            .safeCatchDefault(emptyList(), "myCallInvites")
+
+    val adminCallInvites: StateFlow<List<CallInvite>> =
+        repository.observeAllCallInvitesForAdmin(currentUserId, isManisoftAdmin)
+            .safeCatchDefault(emptyList(), "adminCallInvites")
 
     val platformConfig: StateFlow<PlatformConfig> = repository.observePlatformConfig(currentUserId)
         .safeCatchDefault(PlatformConfig(), "platformConfig")
@@ -373,6 +394,36 @@ class ElziViewModel(
         if (blockedSet.isEmpty()) statuses
         else statuses.filter { it.userId == currentUserId || it.userId !in blockedSet }
     }.toUiState("Unable to load updates")
+
+    val adminChannels: StateFlow<List<BroadcastChannel>> = repository.observeChannels()
+        .safeCatchDefault(emptyList(), "adminChannels")
+
+    val channelsState: StateFlow<UiState<List<BroadcastChannel>>> = repository.observeChannels()
+        .map { list ->
+            if (isManisoftAdmin) list
+            else list.filter { !it.suspended || it.ownerUid == currentUserId }
+        }
+        .toUiState("Unable to load channels")
+
+    private val _activeChannelId = MutableStateFlow<String?>(null)
+    val activeChannelId: StateFlow<String?> = _activeChannelId.asStateFlow()
+
+    private val _isPublishingChannelPost = MutableStateFlow(false)
+    val isPublishingChannelPost: StateFlow<Boolean> = _isPublishingChannelPost.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeChannelPostsState: StateFlow<UiState<List<ChannelPost>>> = _activeChannelId
+        .flatMapLatest { channelId ->
+            if (channelId.isNullOrBlank()) {
+                flowOf<UiState<List<ChannelPost>>>(UiState.Success(emptyList()))
+            } else {
+                repository.observeChannelPosts(channelId)
+                    .map<List<ChannelPost>, UiState<List<ChannelPost>>> { UiState.Success(it) }
+                    .onStart { emit(UiState.Loading) }
+                    .catch { err -> emit(UiState.Error(err.localizedMessage ?: "Unable to load channel feed")) }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val callsState: StateFlow<UiState<List<CallSession>>> = repository.observeCalls(currentUserId)
         .toUiState("Unable to load calls")
@@ -1762,6 +1813,115 @@ class ElziViewModel(
         }
     }
 
+    fun decryptSharedPins(chatItem: ChatListItem): List<DecryptedPinnedMessage> {
+        val rawPins = chatItem.thread.pinnedMessages.orEmpty()
+        if (rawPins.isEmpty()) return emptyList()
+        val nowMs = System.currentTimeMillis()
+        val keys = _identityKeys.value
+        val candidates = buildCandidateSessionKeys(chatItem.thread, chatItem.peerPublicKey, "", keys)
+        return rawPins
+            .filter { pin -> pin.messageId.isNotBlank() && (pin.expiresAtMs <= 0L || pin.expiresAtMs > nowMs) }
+            .sortedByDescending { it.pinnedAtMs }
+            .map { pin ->
+                val plain = candidates.firstNotNullOfOrNull { key ->
+                    cryptoManager.decryptText(pin.ciphertext, pin.iv, key)
+                }?.ifBlank { "Pinned message" } ?: "Encrypted pinned message"
+                DecryptedPinnedMessage(
+                    messageId = pin.messageId,
+                    senderName = pin.senderName.ifBlank { "Member" },
+                    pinnedByUid = pin.pinnedByUid,
+                    pinnedByName = pin.pinnedByName.ifBlank { "Member" },
+                    snippet = plain,
+                    pinnedAtMs = pin.pinnedAtMs,
+                    expiresAtMs = pin.expiresAtMs,
+                    isShared = true,
+                )
+            }
+    }
+
+    fun pinMessageShared(
+        chatItem: ChatListItem,
+        message: DecryptedMessage,
+        durationHours: Long, // 24L, 168L (7d), 720L (30d), or 0L (Forever)
+    ) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val cfg = platformConfig.value
+        if (!cfg.allowSharedPins && !isManisoftAdmin) {
+            _statusBanner.value = "Shared chat pins are temporarily paused by Mani\$oft"
+            return
+        }
+        if (isBlockedByGroupAdminLock(chatItem)) {
+            _statusBanner.value = "Only group admins can pin messages in this announcement group"
+            return
+        }
+        val me = ownProfile.value ?: return
+        val sessionKey = resolveSessionKey(chatItem.thread, chatItem.peerPublicKey, _identityKeys.value)
+        val rawSnippet = ElziMessageFormatter.formatChatListPreview(
+            message.plaintext.ifBlank {
+                when (message.messageType) {
+                    "image" -> "Photo"
+                    "video" -> "Video"
+                    "audio" -> "Voice message"
+                    "file" -> message.mediaFileName.ifBlank { "Document" }
+                    else -> "Message"
+                }
+            }
+        ).take(140)
+        val encrypted = cryptoManager.encryptText(rawSnippet, sessionKey) ?: run {
+            _statusBanner.value = "Could not encrypt pinned preview"
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = if (durationHours > 0L) nowMs + durationHours * 3_600_000L else 0L
+        val maxPins = cfg.effectiveMaxPinnedMessages.coerceIn(1, 5)
+        val newEntry = SharedPinnedMessage(
+            messageId = message.id,
+            senderName = message.senderName.take(60).ifBlank { "Member" },
+            pinnedByUid = currentUserId,
+            pinnedByName = me.displayName.take(60).ifBlank { "You" },
+            ciphertext = encrypted.ciphertextBase64,
+            iv = encrypted.ivBase64,
+            pinnedAtMs = nowMs,
+            expiresAtMs = expiresAtMs,
+        )
+        val activeExisting = chatItem.thread.pinnedMessages.orEmpty()
+            .filter { it.messageId != message.id && (it.expiresAtMs <= 0L || it.expiresAtMs > nowMs) }
+        val nextPins = (listOf(newEntry) + activeExisting).take(maxPins)
+        viewModelScope.launch {
+            repository.updateChatPinnedMessages(chatItem.thread.id, nextPins)
+                .onSuccess {
+                    val durLabel = when (durationHours) {
+                        24L -> "24 hours"
+                        168L -> "7 days"
+                        720L -> "30 days"
+                        else -> "forever"
+                    }
+                    _statusBanner.value = "Pinned for everyone ($durLabel)"
+                }
+                .onFailure {
+                    _statusBanner.value = it.localizedMessage ?: "Could not pin message"
+                }
+        }
+    }
+
+    fun unpinMessageShared(chatItem: ChatListItem, messageId: String) {
+        if (isBlockedByGroupAdminLock(chatItem)) {
+            _statusBanner.value = "Only group admins can unpin messages in this announcement group"
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val nextPins = chatItem.thread.pinnedMessages.orEmpty()
+            .filter { it.messageId != messageId && (it.expiresAtMs <= 0L || it.expiresAtMs > nowMs) }
+        viewModelScope.launch {
+            repository.updateChatPinnedMessages(chatItem.thread.id, nextPins)
+                .onSuccess { _statusBanner.value = "Message unpinned for everyone" }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not unpin message" }
+        }
+    }
+
     fun togglePinChat(chatItem: ChatListItem) {
         viewModelScope.launch {
             repository.togglePinChat(chatItem.thread.id, chatItem.isPinned).onSuccess { pinned ->
@@ -2116,14 +2276,19 @@ class ElziViewModel(
     // --- VOICE & VIDEO CALLS + E2EE REAL-TIME MEDIA COORDINATOR ---
 
     private val autoDeclinedCallIds = mutableSetOf<String>()
+    private val callCoroutineExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+        android.util.Log.w("ElziCall", "Recovered from call coroutine error: ${throwable.message}")
+    }
 
     private fun startCallMediaCoordinator() {
         // Silently decline incoming ringing calls from blocked contacts so the caller stops ringing cleanly
-        viewModelScope.launch {
+        viewModelScope.launch(callCoroutineExceptionHandler) {
             combine(callsState, userAccount) { state, account ->
                 val blocked = account?.blockedUids?.toSet().orEmpty()
                 val calls = (state as? UiState.Success)?.data.orEmpty()
                 calls to blocked
+            }.catch { err ->
+                android.util.Log.w("ElziCall", "Auto-decline watcher skipped: ${err.message}")
             }.collect { (calls, blocked) ->
                 if (blocked.isEmpty()) return@collect
                 val nowMs = System.currentTimeMillis()
@@ -2140,7 +2305,7 @@ class ElziViewModel(
             }
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(callCoroutineExceptionHandler) {
             activeCallSession.collect { call ->
                 if (call == null) {
                     teardownCallMedia()
@@ -2186,7 +2351,7 @@ class ElziViewModel(
                             callAudioEngine.startRinging(isIncoming = call.calleeUid == currentUserId)
                             if (call.callerUid == currentUserId) {
                                 callRingTimeoutJob?.cancel()
-                                callRingTimeoutJob = viewModelScope.launch {
+                                callRingTimeoutJob = viewModelScope.launch(callCoroutineExceptionHandler) {
                                     delay(45_000L)
                                     val latest = activeCallSession.value
                                     if (latest != null && latest.id == call.id && latest.status == "ringing") {
@@ -2217,7 +2382,7 @@ class ElziViewModel(
 
         // 1. Live call elapsed timer + Mani$oft maxCallMinutes safety cap enforcement
         callTimerJob?.cancel()
-        callTimerJob = viewModelScope.launch {
+        callTimerJob = viewModelScope.launch(callCoroutineExceptionHandler) {
             while (true) {
                 delay(1000L)
                 val nextSec = _callLiveState.value.elapsedSec + 1
@@ -2239,10 +2404,12 @@ class ElziViewModel(
         ) { encodedAdpcm, audioLevel ->
             val currentCall = activeCallSession.value ?: return@startConnectedAudio
             if (currentCall.id != call.id || currentCall.status != "connected") return@startConnectedAudio
-            val encrypted = cryptoManager.encryptBytes(encodedAdpcm, sessionKey)
+            val encrypted = runCatching {
+                cryptoManager.encryptBytes(encodedAdpcm, sessionKey)
+            }.getOrNull() ?: return@startConnectedAudio
             val seq = ++txAudioSeq
             val slotId = "${currentUserId}_a${seq % 4L}"
-            viewModelScope.launch(Dispatchers.IO) {
+            viewModelScope.launch(Dispatchers.IO + callCoroutineExceptionHandler) {
                 repository.publishCallMediaPacket(
                     callId = call.id,
                     slotId = slotId,
@@ -2264,7 +2431,7 @@ class ElziViewModel(
         // 3b. Adaptive call quality watchdog (detects stalled streams & auto-engages Data Saver bitrate)
         lastRemoteCallPacketMs = 0L
         callQualityMonitorJob?.cancel()
-        callQualityMonitorJob = viewModelScope.launch {
+        callQualityMonitorJob = viewModelScope.launch(callCoroutineExceptionHandler) {
             while (true) {
                 delay(2000L)
                 val lastRx = lastRemoteCallPacketMs
@@ -2284,90 +2451,99 @@ class ElziViewModel(
             }
         }
 
-        // 4. Subscribe to peer's E2EE audio, video, and state packets
+        // 4. Subscribe to peer's E2EE audio, video, and state packets (fully crash-guarded)
         callMediaObserverJob?.cancel()
-        callMediaObserverJob = viewModelScope.launch {
-            repository.observeCallMedia(call.id, currentUserId).collect { packets ->
-                val remotePackets = packets.filter { it.senderUid != currentUserId }
-                if (remotePackets.isEmpty()) return@collect
-
-                var receivedMediaPacket = false
-
-                // Process new audio chunks in strict sequence order
-                val newAudio = remotePackets
-                    .filter { it.mediaKind == "audio" && it.seq > rxAudioSeq && it.ciphertext.isNotBlank() && it.iv.isNotBlank() }
-                    .sortedBy { it.seq }
-                for (pkt in newAudio) {
-                    rxAudioSeq = pkt.seq
-                    val decrypted = cryptoManager.decryptBytes(pkt.ciphertext, pkt.iv, sessionKey)
-                    if (decrypted != null) {
-                        callAudioEngine.playRemoteEncodedAudio(decrypted)
-                        _callLiveState.value = _callLiveState.value.copy(rxPackets = _callLiveState.value.rxPackets + 1)
-                        receivedMediaPacket = true
-                    }
+        callMediaObserverJob = viewModelScope.launch(callCoroutineExceptionHandler) {
+            repository.observeCallMedia(call.id, currentUserId)
+                .catch { err ->
+                    android.util.Log.w("ElziCall", "Call media observer recovered from stream error: ${err.message}")
+                    emit(emptyList())
                 }
+                .collect { packets ->
+                    val remotePackets = packets.filter { it.senderUid != currentUserId }
+                    if (remotePackets.isEmpty()) return@collect
 
-                // Process latest video frame only (drop stale frames so latency stays ultra-low)
-                val latestVideo = remotePackets
-                    .filter { it.mediaKind == "video" && it.seq > rxVideoSeq && it.ciphertext.isNotBlank() && it.iv.isNotBlank() }
-                    .maxByOrNull { it.seq }
-                if (latestVideo != null) {
-                    rxVideoSeq = latestVideo.seq
-                    val bmp = withContext(Dispatchers.Default) {
-                        val decryptedJpeg = cryptoManager.decryptBytes(latestVideo.ciphertext, latestVideo.iv, sessionKey)
-                        decryptedJpeg?.let { CallVideoCodec.decodeJpegToBitmap(it) }
-                    }
-                    if (bmp != null) {
-                        _remoteCallVideoBitmap.value = bmp
-                        _callLiveState.value = _callLiveState.value.copy(
-                            peerCameraOn = true,
-                            rxPackets = _callLiveState.value.rxPackets + 1,
-                        )
-                        receivedMediaPacket = true
-                    }
-                }
+                    var receivedMediaPacket = false
 
-                if (receivedMediaPacket) {
-                    val now = System.currentTimeMillis()
-                    val prevRx = lastRemoteCallPacketMs
-                    lastRemoteCallPacketMs = now
-                    if (prevRx > 0L) {
-                        val deltaMs = (now - prevRx).coerceIn(50L, 10_000L).toInt()
-                        val cur = _callLiveState.value
-                        val smoothed = if (cur.packetIntervalMs == 0) deltaMs else ((cur.packetIntervalMs * 2 + deltaMs) / 3)
-                        val quality = when {
-                            smoothed <= 750 -> "HD"
-                            smoothed <= 1450 -> "GOOD"
-                            else -> "WEAK"
+                    // Process new audio chunks in strict sequence order
+                    val newAudio = remotePackets
+                        .filter { it.mediaKind == "audio" && it.seq > rxAudioSeq && it.ciphertext.isNotBlank() && it.iv.isNotBlank() }
+                        .sortedBy { it.seq }
+                    for (pkt in newAudio) {
+                        rxAudioSeq = pkt.seq
+                        val decrypted = runCatching {
+                            cryptoManager.decryptBytes(pkt.ciphertext, pkt.iv, sessionKey)
+                        }.getOrNull()
+                        if (decrypted != null) {
+                            callAudioEngine.playRemoteEncodedAudio(decrypted)
+                            _callLiveState.value = _callLiveState.value.copy(rxPackets = _callLiveState.value.rxPackets + 1)
+                            receivedMediaPacket = true
                         }
-                        _callLiveState.value = cur.copy(
-                            networkQuality = quality,
-                            packetIntervalMs = smoothed,
-                            adaptiveDataSaver = quality == "WEAK",
+                    }
+
+                    // Process latest video frame only (drop stale frames so latency stays ultra-low)
+                    val latestVideo = remotePackets
+                        .filter { it.mediaKind == "video" && it.seq > rxVideoSeq && it.ciphertext.isNotBlank() && it.iv.isNotBlank() }
+                        .maxByOrNull { it.seq }
+                    if (latestVideo != null) {
+                        rxVideoSeq = latestVideo.seq
+                        val bmp = withContext(Dispatchers.Default) {
+                            runCatching {
+                                val decryptedJpeg = cryptoManager.decryptBytes(latestVideo.ciphertext, latestVideo.iv, sessionKey)
+                                decryptedJpeg?.let { CallVideoCodec.decodeJpegToBitmap(it) }
+                            }.getOrNull()
+                        }
+                        if (bmp != null && !bmp.isRecycled) {
+                            _remoteCallVideoBitmap.value = bmp
+                            _callLiveState.value = _callLiveState.value.copy(
+                                peerCameraOn = true,
+                                rxPackets = _callLiveState.value.rxPackets + 1,
+                            )
+                            receivedMediaPacket = true
+                        }
+                    }
+
+                    if (receivedMediaPacket) {
+                        val now = System.currentTimeMillis()
+                        val prevRx = lastRemoteCallPacketMs
+                        lastRemoteCallPacketMs = now
+                        if (prevRx > 0L) {
+                            val deltaMs = (now - prevRx).coerceIn(50L, 10_000L).toInt()
+                            val cur = _callLiveState.value
+                            val smoothed = if (cur.packetIntervalMs == 0) deltaMs else ((cur.packetIntervalMs * 2 + deltaMs) / 3)
+                            val quality = when {
+                                smoothed <= 750 -> "HD"
+                                smoothed <= 1450 -> "GOOD"
+                                else -> "WEAK"
+                            }
+                            _callLiveState.value = cur.copy(
+                                networkQuality = quality,
+                                packetIntervalMs = smoothed,
+                                adaptiveDataSaver = quality == "WEAK",
+                            )
+                        }
+                    }
+
+                    // Process peer mute / camera / live reaction updates
+                    val latestState = remotePackets
+                        .filter { it.mediaKind == "state" && it.seq > rxStateSeq }
+                        .maxByOrNull { it.seq }
+                    if (latestState != null) {
+                        rxStateSeq = latestState.seq
+                        val prev = _callLiveState.value
+                        val peerCam = latestState.cameraOn ?: prev.peerCameraOn
+                        if (!peerCam) {
+                            _remoteCallVideoBitmap.value = null
+                        }
+                        val incomingEmoji = latestState.reaction?.takeIf { it.isNotBlank() }
+                        _callLiveState.value = prev.copy(
+                            peerMuted = latestState.muted ?: prev.peerMuted,
+                            peerCameraOn = peerCam,
+                            latestReaction = incomingEmoji ?: prev.latestReaction,
+                            latestReactionId = if (incomingEmoji != null) System.currentTimeMillis() else prev.latestReactionId,
                         )
                     }
                 }
-
-                // Process peer mute / camera / live reaction updates
-                val latestState = remotePackets
-                    .filter { it.mediaKind == "state" && it.seq > rxStateSeq }
-                    .maxByOrNull { it.seq }
-                if (latestState != null) {
-                    rxStateSeq = latestState.seq
-                    val prev = _callLiveState.value
-                    val peerCam = latestState.cameraOn ?: prev.peerCameraOn
-                    if (!peerCam) {
-                        _remoteCallVideoBitmap.value = null
-                    }
-                    val incomingEmoji = latestState.reaction?.takeIf { it.isNotBlank() }
-                    _callLiveState.value = prev.copy(
-                        peerMuted = latestState.muted ?: prev.peerMuted,
-                        peerCameraOn = peerCam,
-                        latestReaction = incomingEmoji ?: prev.latestReaction,
-                        latestReactionId = if (incomingEmoji != null) System.currentTimeMillis() else prev.latestReactionId,
-                    )
-                }
-            }
         }
     }
 
@@ -2375,7 +2551,7 @@ class ElziViewModel(
         val live = _callLiveState.value
         val seq = ++txStateSeq
         val slotId = "${currentUserId}_state"
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + callCoroutineExceptionHandler) {
             repository.publishCallMediaPacket(
                 callId = call.id,
                 slotId = slotId,
@@ -2420,7 +2596,11 @@ class ElziViewModel(
 
     fun onCallMicPermissionGranted() {
         val call = activeCallSession.value ?: return
-        if (call.status == "connected" && !callAudioEngine.micHardwareActive.value) {
+        if (call.status != "connected") return
+        if (callAudioEngine.isConnectedAudioRunning()) {
+            // Non-destructive: only activate mic capture without restarting AudioTrack or media streams
+            callAudioEngine.ensureMicCaptureIfConnected()
+        } else {
             startConnectedCallStreams(call)
         }
     }
@@ -2437,8 +2617,10 @@ class ElziViewModel(
 
         val sessionKey = activeCallSessionKey
             ?: cryptoManager.deriveChatSessionKey(call.id, call.participantUids).also { activeCallSessionKey = it }
-        viewModelScope.launch(Dispatchers.Default) {
-            val encrypted = cryptoManager.encryptBytes(jpegBytes, sessionKey)
+        viewModelScope.launch(Dispatchers.Default + callCoroutineExceptionHandler) {
+            val encrypted = runCatching {
+                cryptoManager.encryptBytes(jpegBytes, sessionKey)
+            }.getOrNull() ?: return@launch
             val seq = ++txVideoSeq
             val slotId = "${currentUserId}_v${seq % 3L}"
             repository.publishCallMediaPacket(
@@ -2888,7 +3070,7 @@ class ElziViewModel(
                         if (config.slowModeSeconds > 0L) add("SlowMode=${config.slowModeSeconds}s")
                         if (config.enforceAntiSpamShield) add("AntiSpamShield=ON")
                         if (config.bannerText.isNotBlank()) add("Banner: \"${config.bannerText.take(60)}\"")
-                        add("Burn=${config.allowBurnMessages}, Stories=${config.allowStories}, VideoStories=${config.allowVideoStories}(${config.effectiveMaxVideoStorySeconds}s), VideoMsgs=${config.allowVideoMessages}(${config.effectiveMaxVideoMessageSeconds}s), Calls=${config.allowCalls}, Video=${config.allowVideoCalls}, MaxCall=${config.maxCallMinutes}m, Voice=${config.allowVoiceNotes}, Media=${config.allowMediaUploads}, Contacts=${config.allowContactDiscovery}, Broadcasts=${config.allowBroadcasts}")
+                        add("Burn=${config.allowBurnMessages}, Stories=${config.allowStories}, VideoStories=${config.allowVideoStories}(${config.effectiveMaxVideoStorySeconds}s), VideoMsgs=${config.allowVideoMessages}(${config.effectiveMaxVideoMessageSeconds}s), SharedPins=${config.allowSharedPins}(max ${config.effectiveMaxPinnedMessages}), GroupInvites=${config.allowGroupInvites}, Channels=${config.allowChannels}, Calls=${config.allowCalls}, Video=${config.allowVideoCalls}, CallLinks=${config.allowCallLinks}, MaxCall=${config.maxCallMinutes}m, Voice=${config.allowVoiceNotes}, Media=${config.allowMediaUploads}, Contacts=${config.allowContactDiscovery}, Broadcasts=${config.allowBroadcasts}")
                     }
                     val actionLabel = when {
                         config.appKillSwitch -> "APP_KILL_SWITCH"
@@ -3063,6 +3245,159 @@ class ElziViewModel(
                     )
                 }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Owner admin required" }
+        }
+    }
+
+    // --- GROUP INVITE PASSES (EXPIRING & SEAT-CAPPED) ---
+
+    fun lookupGroupInvite(
+        rawCode: String,
+        onResult: (Result<GroupInvite?>) -> Unit,
+    ) {
+        val cfg = platformConfig.value
+        if (!cfg.allowGroupInvites && !isManisoftAdmin) {
+            onResult(Result.failure(IllegalStateException("Group invite passes are temporarily paused by Mani\$oft.")))
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.getGroupInvite(rawCode)
+            onResult(res)
+        }
+    }
+
+    fun createOrRotateGroupInvite(
+        chat: ChatThread,
+        maxUses: Long,
+        durationHours: Long,
+        onResult: (Result<GroupInvite>) -> Unit = {},
+    ) {
+        if (isCurrentUserSuspended) {
+            val err = IllegalStateException("Account suspended by $OFFICIAL_ADMIN_SENDER")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val cfg = platformConfig.value
+        if (cfg.maintenanceMode && !isManisoftAdmin) {
+            val err = IllegalStateException("Maintenance mode active — invite creation paused")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (!cfg.allowGroupInvites && !isManisoftAdmin) {
+            val err = IllegalStateException("Group invite passes are temporarily paused by Mani\$oft")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (!chat.isUserGroupAdmin(currentUserId) && !isManisoftAdmin) {
+            val err = IllegalStateException("Only group admins can create or rotate invite passes")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val creatorName = ownProfile.value?.displayName?.ifBlank { "Group Admin" } ?: "Group Admin"
+        val expiresAtMs = if (durationHours > 0L) {
+            System.currentTimeMillis() + durationHours * 3_600_000L
+        } else {
+            0L
+        }
+        viewModelScope.launch {
+            val res = repository.createOrRotateGroupInvite(
+                chat = chat,
+                creatorName = creatorName,
+                maxUses = maxUses,
+                expiresAtMs = expiresAtMs,
+            )
+            res.onSuccess { invite ->
+                _statusBanner.value = "Group invite pass ready: ${invite.formattedCode}"
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Could not create invite pass"
+            }
+            onResult(res)
+        }
+    }
+
+    fun revokeGroupInvite(
+        chat: ChatThread,
+        onDone: () -> Unit = {},
+    ) {
+        if (!chat.isUserGroupAdmin(currentUserId) && !isManisoftAdmin) {
+            _statusBanner.value = "Only group admins can revoke invite passes"
+            return
+        }
+        viewModelScope.launch {
+            repository.revokeGroupInvite(chatId = chat.id, code = chat.inviteCode)
+                .onSuccess {
+                    _statusBanner.value = "Invite pass revoked — old link will no longer work"
+                    onDone()
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Could not revoke invite pass"
+                }
+        }
+    }
+
+    fun joinGroupByInvite(
+        invite: GroupInvite,
+        onResult: (Result<String>) -> Unit,
+    ) {
+        if (isCurrentUserSuspended) {
+            val err = IllegalStateException("Account suspended by $OFFICIAL_ADMIN_SENDER")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val cfg = platformConfig.value
+        if (cfg.maintenanceMode && !isManisoftAdmin) {
+            val err = IllegalStateException("Maintenance mode active — joining groups paused")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (!cfg.allowGroupInvites && !isManisoftAdmin) {
+            val err = IllegalStateException("Group invite passes are temporarily paused by Mani\$oft")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val existingChat = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.thread.id == invite.chatId }
+        if (existingChat != null) {
+            selectChat(existingChat.thread.id)
+            _statusBanner.value = "You are already in \"${existingChat.title}\""
+            onResult(Result.success(existingChat.thread.id))
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.joinGroupWithInvite(invite)
+            res.onSuccess { joinedChatId ->
+                selectChat(joinedChatId)
+                _statusBanner.value = "Joined \"${invite.groupName.ifBlank { "Encrypted Group" }}\""
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Could not join group with this pass"
+            }
+            onResult(res)
+        }
+    }
+
+    fun adminRevokeGroupInvite(chat: ChatThread, invite: GroupInvite? = null) {
+        val codeToRevoke = invite?.code?.ifBlank { chat.inviteCode } ?: chat.inviteCode
+        val title = chat.groupName?.ifBlank { chat.peerName } ?: "Group"
+        viewModelScope.launch {
+            repository.revokeGroupInvite(chatId = chat.id, code = codeToRevoke)
+                .onSuccess {
+                    _statusBanner.value = "Revoked invite pass for \"$title\""
+                    logAdminAudit(
+                        action = "REVOKE_GROUP_INVITE",
+                        category = "moderation",
+                        severity = "warning",
+                        targetLabel = title,
+                        summary = "Force-revoked invite pass ${codeToRevoke?.let { com.example.data.formatGroupInviteCode(it) } ?: ""} via Mani\$oft Command Center",
+                    )
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Owner admin required"
+                }
         }
     }
 
@@ -3363,6 +3698,431 @@ class ElziViewModel(
             isOfficialAdmin = isOfficialAdmin,
             isBlocked = !isVault && !isGroup && !isOfficialAdmin && peerUid in blockedSet,
         )
+    }
+
+    // --- PRIVACY-FIRST BROADCAST CHANNELS ---
+
+    fun openChannel(channelId: String?) {
+        _activeChannelId.value = channelId
+    }
+
+    fun createChannel(
+        name: String,
+        handle: String,
+        description: String,
+        category: String,
+        accentColor: Int,
+        asOfficial: Boolean = false,
+        onCreated: (BroadcastChannel) -> Unit = {},
+    ) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val cfg = platformConfig.value
+        if ((cfg.maintenanceMode || !cfg.allowChannels) && !isManisoftAdmin) {
+            _statusBanner.value = "Broadcast Channels are temporarily paused by Mani\$oft"
+            return
+        }
+        val officialFlag = asOfficial && isManisoftAdmin
+        val me = ownProfile.value
+        viewModelScope.launch {
+            repository.createChannel(
+                name = name,
+                handle = handle,
+                description = description,
+                category = category,
+                accentColor = accentColor.toLong(),
+                ownerName = me?.displayName ?: "Creator",
+                asOfficial = officialFlag,
+            )
+                .onSuccess { channel ->
+                    _statusBanner.value = if (officialFlag) {
+                        "Official verified channel \"${channel.name}\" launched"
+                    } else {
+                        "Channel \"${channel.name}\" created"
+                    }
+                    if (officialFlag) {
+                        logAdminAudit(
+                            action = "CREATE_OFFICIAL_CHANNEL",
+                            category = "comms",
+                            severity = "info",
+                            targetLabel = channel.formattedHandle,
+                            summary = "Launched Official Verified Channel \"${channel.name}\"",
+                        )
+                    }
+                    onCreated(channel)
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not create channel" }
+        }
+    }
+
+    fun toggleFollowChannel(channel: BroadcastChannel) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val following = currentUserId in channel.followerUids
+        viewModelScope.launch {
+            repository.toggleFollowChannel(channel.id, following)
+                .onSuccess {
+                    _statusBanner.value = if (following) {
+                        "Unfollowed ${channel.name}"
+                    } else {
+                        "Following ${channel.name} privately"
+                    }
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not update follow status" }
+        }
+    }
+
+    fun publishChannelPost(
+        channel: BroadcastChannel,
+        text: String,
+        imageUri: Uri? = null,
+    ) {
+        if (isCurrentUserSuspended) {
+            _statusBanner.value = "Account suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val cfg = platformConfig.value
+        if ((cfg.maintenanceMode || !cfg.allowChannels) && !isManisoftAdmin) {
+            _statusBanner.value = "Broadcast Channels are temporarily paused by Mani\$oft"
+            return
+        }
+        if (channel.suspended && !isManisoftAdmin) {
+            _statusBanner.value = "This channel is suspended by $OFFICIAL_ADMIN_SENDER"
+            return
+        }
+        val me = ownProfile.value
+        val dataSaver = userAccount.value?.dataSaverEnabled ?: false
+        viewModelScope.launch {
+            _isPublishingChannelPost.value = true
+            try {
+                var imgB64: String? = null
+                if (imageUri != null) {
+                    val prepared = mediaProcessor.prepareFromUri(imageUri, dataSaver)
+                    if (prepared.isFailure) {
+                        _statusBanner.value = prepared.exceptionOrNull()?.localizedMessage ?: "Could not process photo"
+                        return@launch
+                    }
+                    imgB64 = Base64.encodeToString(prepared.getOrThrow().jpegBytes, Base64.NO_WRAP)
+                }
+                repository.publishChannelPost(
+                    channel = channel,
+                    authorName = me?.displayName ?: channel.name,
+                    text = text,
+                    imageBase64 = imgB64,
+                )
+                    .onSuccess { _statusBanner.value = "Broadcast published to ${channel.name}" }
+                    .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not publish broadcast" }
+            } finally {
+                _isPublishingChannelPost.value = false
+            }
+        }
+    }
+
+    fun toggleChannelPostReaction(channelId: String, post: ChannelPost, emoji: String) {
+        if (isCurrentUserSuspended) return
+        viewModelScope.launch {
+            repository.toggleChannelPostReaction(
+                channelId = channelId,
+                postId = post.id,
+                currentReactions = post.reactions,
+                emoji = emoji,
+            )
+        }
+    }
+
+    fun markChannelPostViewed(channelId: String, post: ChannelPost) {
+        if (currentUserId in post.viewerUids) return
+        viewModelScope.launch {
+            repository.markChannelPostViewed(channelId, post.id)
+        }
+    }
+
+    fun pinChannelPost(channel: BroadcastChannel, post: ChannelPost?) {
+        viewModelScope.launch {
+            val preview = post?.let { p ->
+                when {
+                    p.text.isNotBlank() -> p.text.take(140)
+                    !p.imageBase64.isNullOrBlank() -> "📷 Pinned photo update"
+                    else -> "Pinned broadcast"
+                }
+            }
+            repository.pinChannelPost(channel.id, post?.id, preview)
+                .onSuccess {
+                    _statusBanner.value = if (post == null) "Announcement unpinned" else "Pinned to top of ${channel.name}"
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not update pinned post" }
+        }
+    }
+
+    fun deleteChannelPost(channel: BroadcastChannel, post: ChannelPost) {
+        viewModelScope.launch {
+            repository.deleteChannelPost(channel.id, post.id)
+                .onSuccess {
+                    if (channel.pinnedPostId == post.id) {
+                        repository.pinChannelPost(channel.id, null, null)
+                    }
+                    _statusBanner.value = "Channel post deleted"
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not delete post" }
+        }
+    }
+
+    fun deleteChannel(channel: BroadcastChannel) {
+        viewModelScope.launch {
+            repository.deleteChannel(channel.id)
+                .onSuccess {
+                    if (_activeChannelId.value == channel.id) _activeChannelId.value = null
+                    _statusBanner.value = "Channel \"${channel.name}\" deleted"
+                    if (isManisoftAdmin && channel.ownerUid != currentUserId) {
+                        logAdminAudit(
+                            action = "DELETE_CHANNEL",
+                            category = "moderation",
+                            severity = "critical",
+                            targetLabel = channel.formattedHandle,
+                            summary = "Deleted channel \"${channel.name}\" (${channel.followerCount} followers)",
+                        )
+                    }
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not delete channel" }
+        }
+    }
+
+    fun adminToggleChannelVerified(channel: BroadcastChannel, verified: Boolean) {
+        if (!isManisoftAdmin) return
+        viewModelScope.launch {
+            repository.adminUpdateChannelGovernance(
+                channelId = channel.id,
+                verified = verified,
+                suspended = channel.suspended,
+            )
+                .onSuccess {
+                    _statusBanner.value = if (verified) {
+                        "Verified badge granted to ${channel.name}"
+                    } else {
+                        "Verified badge removed from ${channel.name}"
+                    }
+                    logAdminAudit(
+                        action = if (verified) "VERIFY_CHANNEL" else "UNVERIFY_CHANNEL",
+                        category = "moderation",
+                        severity = "info",
+                        targetLabel = channel.formattedHandle,
+                        summary = "${if (verified) "Granted" else "Revoked"} official verification on \"${channel.name}\"",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not update verification" }
+        }
+    }
+
+    fun adminToggleChannelSuspended(channel: BroadcastChannel, suspended: Boolean) {
+        if (!isManisoftAdmin) return
+        viewModelScope.launch {
+            repository.adminUpdateChannelGovernance(
+                channelId = channel.id,
+                verified = channel.verified,
+                suspended = suspended,
+            )
+                .onSuccess {
+                    _statusBanner.value = if (suspended) {
+                        "Channel \"${channel.name}\" suspended"
+                    } else {
+                        "Channel \"${channel.name}\" restored"
+                    }
+                    logAdminAudit(
+                        action = if (suspended) "SUSPEND_CHANNEL" else "RESTORE_CHANNEL",
+                        category = "moderation",
+                        severity = if (suspended) "warning" else "info",
+                        targetLabel = channel.formattedHandle,
+                        summary = "${if (suspended) "Suspended" else "Restored"} broadcast channel \"${channel.name}\"",
+                    )
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Could not update channel status" }
+        }
+    }
+
+    // --- EXPIRING E2EE CALL INVITE LINKS & VERIFIED CONTACT CARD SHARING ---
+
+    fun createCallInvite(
+        callType: String,
+        topic: String,
+        ttlHours: Long,
+        onResult: (Result<CallInvite>) -> Unit = {},
+    ) {
+        if (isCurrentUserSuspended) {
+            val err = IllegalStateException("Account suspended by $OFFICIAL_ADMIN_SENDER")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val cfg = platformConfig.value
+        if ((cfg.maintenanceMode || !cfg.allowCalls || !cfg.allowCallLinks) && !isManisoftAdmin) {
+            val err = IllegalStateException("Shareable call links are temporarily paused by Mani\$oft")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (callType == "video" && !cfg.allowVideoCalls && !isManisoftAdmin) {
+            val err = IllegalStateException("Video calling is temporarily paused by Mani\$oft")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val me = ownProfile.value ?: DirectoryProfile(
+            userId = currentUserId,
+            displayName = Firebase.auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Elzi Host",
+        )
+        viewModelScope.launch {
+            val res = repository.createCallInvite(
+                hostName = me.displayName,
+                hostColor = me.avatarColor,
+                callType = callType,
+                topic = topic,
+                ttlHours = ttlHours,
+            )
+            res.onSuccess { invite ->
+                _statusBanner.value = "Created E2EE call link ${invite.formattedCode}"
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Unable to create call link"
+            }
+            onResult(res)
+        }
+    }
+
+    fun lookupCallInvite(
+        rawCode: String,
+        onResult: (Result<CallInvite?>) -> Unit,
+    ) {
+        val cfg = platformConfig.value
+        if ((cfg.maintenanceMode || !cfg.allowCallLinks) && !isManisoftAdmin) {
+            onResult(Result.failure(IllegalStateException("Shareable call links are temporarily paused by Mani\$oft")))
+            return
+        }
+        viewModelScope.launch {
+            onResult(repository.lookupCallInvite(rawCode))
+        }
+    }
+
+    fun joinCallByInvite(
+        invite: CallInvite,
+        onResult: (Result<Unit>) -> Unit = {},
+    ) {
+        if (isCurrentUserSuspended) {
+            val err = IllegalStateException("Account suspended by $OFFICIAL_ADMIN_SENDER")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (invite.hostUid == currentUserId) {
+            val err = IllegalStateException("This is your own call link — share it with a contact to join.")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (!invite.isUsableAt()) {
+            val err = IllegalStateException("This call link has expired or been revoked.")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val cfg = platformConfig.value
+        if ((cfg.maintenanceMode || !cfg.allowCalls || !cfg.allowCallLinks) && !isManisoftAdmin) {
+            val err = IllegalStateException("Call links are temporarily paused by Mani\$oft")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (invite.callType == "video" && !cfg.allowVideoCalls && !isManisoftAdmin) {
+            val err = IllegalStateException("Video calling is temporarily paused by Mani\$oft")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (invite.hostUid in userAccount.value?.blockedUids.orEmpty()) {
+            val err = IllegalStateException("Unblock ${invite.hostName} to connect via this link.")
+            _statusBanner.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            repository.redeemCallInvite(invite.code)
+                .onSuccess {
+                    startCall(invite.hostUid, invite.hostName, invite.callType)
+                    _statusBanner.value = "Connecting E2EE ${invite.callType} call with ${invite.hostName}…"
+                    onResult(Result.success(Unit))
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Unable to redeem call link"
+                    onResult(Result.failure(err))
+                }
+        }
+    }
+
+    fun revokeCallInvite(invite: CallInvite, isAdminAction: Boolean = false) {
+        viewModelScope.launch {
+            repository.revokeCallInvite(invite.code)
+                .onSuccess {
+                    _statusBanner.value = "Revoked call link ${invite.formattedCode}"
+                    if (isAdminAction && isManisoftAdmin) {
+                        logAdminAudit(
+                            action = "REVOKE_CALL_INVITE",
+                            category = "moderation",
+                            severity = "warning",
+                            targetLabel = invite.formattedCode,
+                            summary = "Revoked ${invite.callType} call link hosted by ${invite.hostName} (${invite.usesCount} uses)",
+                        )
+                    }
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to revoke call link" }
+        }
+    }
+
+    fun sendContactCard(
+        chatItem: ChatListItem,
+        contact: DirectoryProfile,
+        replyTo: ReplyContext? = null,
+    ) {
+        val fingerprint = when {
+            contact.keyFingerprint.isNotBlank() -> contact.keyFingerprint
+            contact.publicKey.isNotBlank() -> cryptoManager.computeOwnFingerprint(contact.publicKey)
+            else -> "ELZI-VERIFIED"
+        }
+        val payload = ElziMessageFormatter.encodeContactCard(
+            userId = contact.userId,
+            displayName = contact.displayName,
+            handle = contact.handle,
+            avatarColor = contact.avatarColor.toInt(),
+            keyFingerprint = fingerprint,
+            statusBio = contact.statusBio,
+        )
+        sendTextMessage(chatItem = chatItem, plaintext = payload, replyTo = replyTo)
+    }
+
+    fun openDirectChatFromContactCard(card: ElziContactCard) {
+        if (card.userId.isBlank() || card.userId == currentUserId) {
+            _statusBanner.value = "That's your own verified Elzi identity card"
+            return
+        }
+        val directoryList = (directoryState.value as? UiState.Success)?.data.orEmpty()
+        val cached = directoryList.firstOrNull { it.userId == card.userId }
+            ?: matchedContactsOnElzi.value.firstOrNull { it.profile.userId == card.userId }?.profile
+        if (cached != null) {
+            openDirectChat(cached)
+            return
+        }
+        viewModelScope.launch {
+            val fetched = repository.fetchDirectoryProfile(card.userId)
+            val target = fetched ?: DirectoryProfile(
+                userId = card.userId,
+                displayName = card.displayName,
+                handle = card.handle,
+                statusBio = card.statusBio,
+                avatarColor = card.avatarColor.toLong(),
+            )
+            openDirectChat(target)
+        }
     }
 
     override fun onCleared() {

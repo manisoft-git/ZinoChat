@@ -19,10 +19,13 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
@@ -180,6 +183,22 @@ class ElziRepository(
                     .map { snap ->
                         snap.toObjects(ChatThread::class.java, ServerTimestampBehavior.ESTIMATE)
                             .sortedByDescending { it.lastMessageAtMs }
+                    }
+                    .logFirestoreErrors(uid, OperationType.LIST, path)
+            )
+        }
+    }
+
+    fun observeAllGroupInvitesForAdmin(uid: String, isAdmin: Boolean): Flow<List<GroupInvite>> {
+        if (!isAdmin) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return flow {
+            val path = "group_invites"
+            emitAll(
+                db.collection("group_invites")
+                    .snapshots()
+                    .map { snap ->
+                        snap.toObjects(GroupInvite::class.java, ServerTimestampBehavior.ESTIMATE)
+                            .sortedByDescending { it.createdAtMs }
                     }
                     .logFirestoreErrors(uid, OperationType.LIST, path)
             )
@@ -791,6 +810,192 @@ class ElziRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- GROUP INVITE PASSES (EXPIRING & SEAT-CAPPED) ---
+
+    suspend fun getGroupInvite(rawCode: String): Result<GroupInvite?> {
+        val normalized = normalizeGroupInviteCode(rawCode)
+        if (!isValidGroupInviteCode(normalized)) {
+            return Result.failure(IllegalArgumentException("Enter a valid 8-character Elzi invite code (e.g. ELZI-ABCD-EFGH)."))
+        }
+        val path = "group_invites/$normalized"
+        return try {
+            requireUserId()
+            val snap = db.collection("group_invites").document(normalized).get().await()
+            val invite = snap.toObject(GroupInvite::class.java, ServerTimestampBehavior.ESTIMATE)
+            Result.success(invite)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createOrRotateGroupInvite(
+        chat: ChatThread,
+        creatorName: String,
+        maxUses: Long,
+        expiresAtMs: Long,
+    ): Result<GroupInvite> {
+        var path = "group_invites"
+        return try {
+            val uid = requireUserId()
+            require(chat.chatType == "group") { "Invite passes are only available for groups." }
+            val safeMaxUses = if (maxUses in listOf(0L, 5L, 15L, 20L)) maxUses else 0L
+            val safeExpiresAt = if (expiresAtMs > 0L) expiresAtMs else 0L
+            val newCode = generateGroupInviteCode()
+            path = "group_invites/$newCode"
+
+            // Best-effort revoke previous invite doc so old codes immediately stop working
+            val previousCode = chat.inviteCode?.let { normalizeGroupInviteCode(it) }.orEmpty()
+            if (isValidGroupInviteCode(previousCode) && previousCode != newCode) {
+                runCatching {
+                    db.collection("group_invites").document(previousCode).update(
+                        mapOf(
+                            "active" to false,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                }
+            }
+
+            val groupTitle = (chat.groupName?.ifBlank { chat.peerName } ?: "Encrypted Group").trim().take(60)
+            val groupColor = (chat.groupColor ?: 0L).coerceIn(0L, 7L)
+            val groupDesc = chat.groupDescription.orEmpty().trim().take(300)
+            val safeCreator = creatorName.trim().take(60).ifBlank { "Group Admin" }
+            val memberCount = chat.participantUids.size.toLong().coerceIn(1L, 20L)
+
+            val invitePayload = mapOf(
+                "chatId" to chat.id,
+                "groupName" to groupTitle,
+                "groupColor" to groupColor,
+                "groupDescription" to groupDesc,
+                "createdByUid" to uid,
+                "createdByName" to safeCreator,
+                "memberCount" to memberCount,
+                "usesCount" to 0L,
+                "maxUses" to safeMaxUses,
+                "expiresAtMs" to safeExpiresAt,
+                "active" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+
+            val batch = db.batch()
+            val inviteRef = db.collection("group_invites").document(newCode)
+            val chatRef = db.collection("chats").document(chat.id)
+            batch.set(inviteRef, invitePayload)
+            batch.update(
+                chatRef,
+                mapOf(
+                    "inviteCode" to newCode,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            batch.commit().await()
+
+            Result.success(
+                GroupInvite(
+                    code = newCode,
+                    chatId = chat.id,
+                    groupName = groupTitle,
+                    groupColor = groupColor,
+                    groupDescription = groupDesc,
+                    createdByUid = uid,
+                    createdByName = safeCreator,
+                    memberCount = memberCount,
+                    usesCount = 0L,
+                    maxUses = safeMaxUses,
+                    expiresAtMs = safeExpiresAt,
+                    active = true,
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeGroupInvite(
+        chatId: String,
+        code: String?,
+    ): Result<Unit> {
+        var path = "chats/$chatId"
+        return try {
+            requireUserId()
+            val normalized = code?.let { normalizeGroupInviteCode(it) }.orEmpty()
+            if (isValidGroupInviteCode(normalized)) {
+                path = "group_invites/$normalized"
+                runCatching {
+                    db.collection("group_invites").document(normalized).update(
+                        mapOf(
+                            "active" to false,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                }
+            }
+            path = "chats/$chatId"
+            db.collection("chats").document(chatId).update(
+                mapOf(
+                    "inviteCode" to "",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinGroupWithInvite(invite: GroupInvite): Result<String> {
+        val normalized = normalizeGroupInviteCode(invite.code)
+        val path = "chats/${invite.chatId}"
+        return try {
+            val uid = requireUserId()
+            require(isValidGroupInviteCode(normalized)) { "Invalid invite code." }
+            require(invite.chatId.isNotBlank()) { "Invite points to an invalid group." }
+            require(invite.isUsableAt()) {
+                when {
+                    !invite.active -> "This invite pass has been revoked."
+                    invite.isExpiredAt() -> "This invite pass has expired."
+                    invite.isSeatCapReached -> "This invite pass has reached its seat limit."
+                    else -> "This invite pass is no longer active."
+                }
+            }
+            val batch = db.batch()
+            val chatRef = db.collection("chats").document(invite.chatId)
+            val inviteRef = db.collection("group_invites").document(normalized)
+            batch.update(
+                chatRef,
+                mapOf(
+                    "participantUids" to FieldValue.arrayUnion(uid),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            batch.update(
+                inviteRef,
+                mapOf(
+                    "usesCount" to FieldValue.increment(1L),
+                    "memberCount" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            batch.commit().await()
+            Result.success(invite.chatId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -1420,6 +1625,40 @@ class ElziRepository(
             db.collection("chats").document(chatId).update(
                 mapOf(
                     "disappearingSeconds" to safeSeconds,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateChatPinnedMessages(
+        chatId: String,
+        pins: List<SharedPinnedMessage>,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            val serialized = pins.take(5).map { pin ->
+                mapOf(
+                    "messageId" to pin.messageId.take(128),
+                    "senderName" to pin.senderName.take(60).ifBlank { "Member" },
+                    "pinnedByUid" to pin.pinnedByUid.take(128),
+                    "pinnedByName" to pin.pinnedByName.take(60).ifBlank { "Member" },
+                    "ciphertext" to pin.ciphertext.take(1000),
+                    "iv" to pin.iv.take(128),
+                    "pinnedAtMs" to pin.pinnedAtMs.coerceAtLeast(0L),
+                    "expiresAtMs" to pin.expiresAtMs.coerceAtLeast(0L),
+                )
+            }
+            db.collection("chats").document(chatId).update(
+                mapOf(
+                    "pinnedMessages" to serialized,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -2539,6 +2778,7 @@ class ElziRepository(
             val safeMaxCallMin = if (config.maxCallMinutes in listOf(0L, 15L, 30L, 60L)) config.maxCallMinutes else 0L
             val safeMaxVideoStorySec = if (config.maxVideoStorySeconds in listOf(15L, 30L, 60L)) config.maxVideoStorySeconds else 30L
             val safeMaxVideoMsgSec = if (config.maxVideoMessageSeconds in listOf(15L, 30L, 60L)) config.maxVideoMessageSeconds else 30L
+            val safeMaxPinned = if (config.maxPinnedMessagesPerChat in listOf(1L, 3L, 5L)) config.maxPinnedMessagesPerChat else 3L
             val safeLatestVer = config.latestVersionCode.coerceIn(1L, 999_999L)
             val safeMinVer = config.minRequiredVersionCode.coerceIn(1L, 999_999L)
             val rawUrl = config.updateUrl.trim().take(300)
@@ -2552,6 +2792,7 @@ class ElziRepository(
                     "maxVideoStorySeconds" to safeMaxVideoStorySec,
                     "allowCalls" to config.allowCalls,
                     "allowVideoCalls" to config.allowVideoCalls,
+                    "allowCallLinks" to config.allowCallLinks,
                     "maxCallMinutes" to safeMaxCallMin,
                     "allowBurnMessages" to config.allowBurnMessages,
                     "allowBroadcasts" to config.allowBroadcasts,
@@ -2559,6 +2800,10 @@ class ElziRepository(
                     "allowMediaUploads" to config.allowMediaUploads,
                     "allowVideoMessages" to config.allowVideoMessages,
                     "maxVideoMessageSeconds" to safeMaxVideoMsgSec,
+                    "allowSharedPins" to config.allowSharedPins,
+                    "maxPinnedMessagesPerChat" to safeMaxPinned,
+                    "allowGroupInvites" to config.allowGroupInvites,
+                    "allowChannels" to config.allowChannels,
                     "allowContactDiscovery" to config.allowContactDiscovery,
                     "enforceAntiSpamShield" to config.enforceAntiSpamShield,
                     "maintenanceMode" to config.maintenanceMode,
@@ -2629,6 +2874,509 @@ class ElziRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
+        }
+    }
+
+    // --- PRIVACY-FIRST BROADCAST CHANNELS ---
+
+    fun observeChannels(): Flow<List<BroadcastChannel>> = callbackFlow {
+        val path = "channels"
+        val listener = db.collection("channels")
+            .limit(100)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, path)
+                    return@addSnapshotListener
+                }
+                val list = snap?.documents
+                    ?.mapNotNull { runCatching { it.toObject(BroadcastChannel::class.java) }.getOrNull() }
+                    ?.sortedWith(
+                        compareByDescending<BroadcastChannel> { it.official }
+                            .thenByDescending { it.verified }
+                            .thenByDescending { it.followerCount }
+                            .thenByDescending { it.lastActivityMs }
+                    )
+                    .orEmpty()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeChannelPosts(channelId: String): Flow<List<ChannelPost>> = callbackFlow {
+        val path = "channels/$channelId/posts"
+        val listener = db.collection("channels")
+            .document(channelId)
+            .collection("posts")
+            .limit(150)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, path)
+                    return@addSnapshotListener
+                }
+                val posts = snap?.documents
+                    ?.mapNotNull { runCatching { it.toObject(ChannelPost::class.java) }.getOrNull() }
+                    ?.sortedBy { it.createdAtMs }
+                    .orEmpty()
+                trySend(posts)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun createChannel(
+        name: String,
+        handle: String,
+        description: String,
+        category: String,
+        accentColor: Long,
+        ownerName: String,
+        asOfficial: Boolean = false,
+    ): Result<BroadcastChannel> {
+        var path = "channels"
+        return try {
+            val uid = requireUserId()
+            val cleanName = name.trim().take(60)
+            require(cleanName.length >= 2) { "Channel name must be at least 2 characters." }
+            val cleanHandle = normalizeChannelHandle(handle.ifBlank { cleanName })
+            require(isValidChannelHandle(cleanHandle)) { "Handle must be 3–32 letters, digits, or underscores." }
+            val safeCategory = if (category in CHANNEL_CATEGORIES) category else "Community"
+            val safeColor = accentColor.coerceIn(0L, 7L)
+            val safeDesc = description.trim().take(240)
+            val safeOwner = if (asOfficial) OFFICIAL_ADMIN_SENDER else ownerName.trim().take(60).ifBlank { "Creator" }
+            val channelId = "ch_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            path = "channels/$channelId"
+
+            val payload = mapOf(
+                "name" to cleanName,
+                "handle" to cleanHandle,
+                "description" to safeDesc,
+                "category" to if (asOfficial) "Official" else safeCategory,
+                "accentColor" to safeColor,
+                "ownerUid" to uid,
+                "ownerName" to safeOwner,
+                "verified" to asOfficial,
+                "official" to asOfficial,
+                "suspended" to false,
+                "followerUids" to listOf(uid),
+                "pinnedPostId" to null,
+                "pinnedPostPreview" to null,
+                "lastPostPreview" to "",
+                "postCount" to 0L,
+                "lastPostAt" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            db.collection("channels").document(channelId).set(payload).await()
+            Result.success(
+                BroadcastChannel(
+                    id = channelId,
+                    name = cleanName,
+                    handle = cleanHandle,
+                    description = safeDesc,
+                    category = if (asOfficial) "Official" else safeCategory,
+                    accentColor = safeColor,
+                    ownerUid = uid,
+                    ownerName = safeOwner,
+                    verified = asOfficial,
+                    official = asOfficial,
+                    suspended = false,
+                    followerUids = listOf(uid),
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleFollowChannel(channelId: String, currentlyFollowing: Boolean): Result<Unit> {
+        val path = "channels/$channelId"
+        return try {
+            val uid = requireUserId()
+            val op = if (currentlyFollowing) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
+            db.collection("channels").document(channelId).update(
+                mapOf(
+                    "followerUids" to op,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun publishChannelPost(
+        channel: BroadcastChannel,
+        authorName: String,
+        text: String,
+        imageBase64: String? = null,
+    ): Result<Unit> {
+        var path = "channels/${channel.id}/posts"
+        return try {
+            val uid = requireUserId()
+            val cleanText = text.trim().take(2000)
+            val safeImg = imageBase64?.takeIf { it.isNotBlank() && it.length <= 650_000 }
+            require(cleanText.isNotEmpty() || safeImg != null) { "Write an update or attach a photo." }
+            val postId = "post_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            path = "channels/${channel.id}/posts/$postId"
+            val preview = when {
+                cleanText.isNotBlank() && safeImg != null -> "📷 ${cleanText.take(120)}"
+                cleanText.isNotBlank() -> cleanText.take(140)
+                else -> "📷 Photo update"
+            }
+            val safeAuthor = if (channel.official) OFFICIAL_ADMIN_SENDER else authorName.trim().take(60).ifBlank { channel.name }
+            val batch = db.batch()
+            val postRef = db.collection("channels").document(channel.id).collection("posts").document(postId)
+            val channelRef = db.collection("channels").document(channel.id)
+            batch.set(
+                postRef,
+                mapOf(
+                    "channelId" to channel.id,
+                    "authorUid" to uid,
+                    "authorName" to safeAuthor,
+                    "text" to cleanText,
+                    "imageBase64" to safeImg,
+                    "reactions" to emptyMap<String, String>(),
+                    "viewerUids" to listOf(uid),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            batch.update(
+                channelRef,
+                mapOf(
+                    "lastPostPreview" to preview.take(240),
+                    "lastPostAt" to FieldValue.serverTimestamp(),
+                    "postCount" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleChannelPostReaction(
+        channelId: String,
+        postId: String,
+        currentReactions: Map<String, String>?,
+        emoji: String,
+    ): Result<Unit> {
+        val path = "channels/$channelId/posts/$postId"
+        return try {
+            val uid = requireUserId()
+            val updated = currentReactions.orEmpty().toMutableMap()
+            if (updated[uid] == emoji) {
+                updated.remove(uid)
+            } else {
+                updated[uid] = emoji.take(16)
+            }
+            db.collection("channels").document(channelId)
+                .collection("posts").document(postId)
+                .update(
+                    mapOf(
+                        "reactions" to updated,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markChannelPostViewed(channelId: String, postId: String): Result<Unit> {
+        val path = "channels/$channelId/posts/$postId"
+        return try {
+            val uid = requireUserId()
+            db.collection("channels").document(channelId)
+                .collection("posts").document(postId)
+                .update(
+                    mapOf(
+                        "viewerUids" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pinChannelPost(
+        channelId: String,
+        postId: String?,
+        preview: String?,
+    ): Result<Unit> {
+        val path = "channels/$channelId"
+        return try {
+            requireUserId()
+            db.collection("channels").document(channelId).update(
+                mapOf(
+                    "pinnedPostId" to postId?.take(128),
+                    "pinnedPostPreview" to preview?.trim()?.take(200),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteChannelPost(channelId: String, postId: String): Result<Unit> {
+        val path = "channels/$channelId/posts/$postId"
+        return try {
+            requireUserId()
+            db.collection("channels").document(channelId)
+                .collection("posts").document(postId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminUpdateChannelGovernance(
+        channelId: String,
+        verified: Boolean,
+        suspended: Boolean,
+    ): Result<Unit> {
+        val path = "channels/$channelId"
+        return try {
+            requireUserId()
+            db.collection("channels").document(channelId).update(
+                mapOf(
+                    "verified" to verified,
+                    "suspended" to suspended,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteChannel(channelId: String): Result<Unit> {
+        val path = "channels/$channelId"
+        return try {
+            requireUserId()
+            db.collection("channels").document(channelId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- EXPIRING ZERO-ENUMERATION E2EE CALL INVITE LINKS ---
+
+    fun observeMyCallInvites(uid: String): Flow<List<CallInvite>> = callbackFlow {
+        val path = "call_invites"
+        val listener = db.collection("call_invites")
+            .whereEqualTo("hostUid", uid)
+            .limit(30)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, path)
+                    return@addSnapshotListener
+                }
+                val list = snap?.documents
+                    ?.mapNotNull { runCatching { it.toObject(CallInvite::class.java) }.getOrNull() }
+                    ?.sortedWith(
+                        compareByDescending<CallInvite> { it.isUsableAt() }
+                            .thenByDescending { it.createdAtMs }
+                    )
+                    .orEmpty()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeAllCallInvitesForAdmin(currentUid: String, isAdmin: Boolean): Flow<List<CallInvite>> {
+        if (!isAdmin || currentUid.isBlank()) return flowOf(emptyList())
+        return callbackFlow {
+            val path = "call_invites"
+            val listener = db.collection("call_invites")
+                .limit(80)
+                .addSnapshotListener { snap, error ->
+                    if (error != null) {
+                        handleFirestoreError(error, OperationType.LIST, path)
+                        return@addSnapshotListener
+                    }
+                    val list = snap?.documents
+                        ?.mapNotNull { runCatching { it.toObject(CallInvite::class.java) }.getOrNull() }
+                        ?.sortedWith(
+                            compareByDescending<CallInvite> { it.isUsableAt() }
+                                .thenByDescending { it.createdAtMs }
+                        )
+                        .orEmpty()
+                    trySend(list)
+                }
+            awaitClose { listener.remove() }
+        }
+    }
+
+    suspend fun createCallInvite(
+        hostName: String,
+        hostColor: Long,
+        callType: String,
+        topic: String,
+        ttlHours: Long,
+    ): Result<CallInvite> {
+        var path = "call_invites"
+        return try {
+            val uid = requireUserId()
+            val safeType = if (callType == "video") "video" else "voice"
+            val safeHost = hostName.trim().take(60).ifBlank { "Elzi Host" }
+            val safeColor = hostColor.coerceIn(0L, 7L)
+            val safeTopic = topic.trim().take(80)
+            val safeTtlHours = ttlHours.coerceIn(0L, 168L)
+            val expiresAtMs = if (safeTtlHours > 0L) {
+                System.currentTimeMillis() + safeTtlHours * 3_600_000L
+            } else {
+                0L
+            }
+            val code = generateCallInviteCode()
+            path = "call_invites/$code"
+            db.collection("call_invites").document(code).set(
+                mapOf(
+                    "hostUid" to uid,
+                    "hostName" to safeHost,
+                    "hostColor" to safeColor,
+                    "callType" to safeType,
+                    "topic" to safeTopic,
+                    "usesCount" to 0L,
+                    "expiresAtMs" to expiresAtMs,
+                    "active" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(
+                CallInvite(
+                    code = code,
+                    hostUid = uid,
+                    hostName = safeHost,
+                    hostColor = safeColor,
+                    callType = safeType,
+                    topic = safeTopic,
+                    usesCount = 0L,
+                    expiresAtMs = expiresAtMs,
+                    active = true,
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun lookupCallInvite(rawCode: String): Result<CallInvite?> {
+        val code = normalizeCallInviteCode(rawCode)
+        if (!isValidCallInviteCode(code)) {
+            return Result.failure(IllegalArgumentException("Enter a valid 8-character call code (e.g. CALL-ABCD-1234)."))
+        }
+        val path = "call_invites/$code"
+        return try {
+            requireUserId()
+            val snap = db.collection("call_invites").document(code).get().await()
+            if (!snap.exists()) {
+                Result.success(null)
+            } else {
+                Result.success(snap.toObject(CallInvite::class.java))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun redeemCallInvite(code: String): Result<Unit> {
+        val clean = normalizeCallInviteCode(code)
+        val path = "call_invites/$clean"
+        return try {
+            requireUserId()
+            db.collection("call_invites").document(clean).update(
+                mapOf(
+                    "usesCount" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeCallInvite(code: String): Result<Unit> {
+        val clean = normalizeCallInviteCode(code)
+        val path = "call_invites/$clean"
+        return try {
+            requireUserId()
+            db.collection("call_invites").document(clean).update(
+                mapOf(
+                    "active" to false,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchDirectoryProfile(uid: String): DirectoryProfile? {
+        if (uid.isBlank()) return null
+        val path = "directory/$uid"
+        return try {
+            requireUserId()
+            db.collection("directory").document(uid).get().await()
+                .toObject(DirectoryProfile::class.java)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            null
         }
     }
 

@@ -26,10 +26,15 @@ import android.os.Build
 import android.util.Log
 import androidx.camera.core.ImageProxy
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +42,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 
 /**
@@ -186,14 +193,17 @@ object CallVideoCodec {
         dataSaver: Boolean,
     ): ByteArray? {
         return try {
+            val width = image.width
+            val height = image.height
+            if (width <= 0 || height <= 0) return null
             val nv21 = yuv420888ToNv21(image) ?: return null
-            val yuvImage = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
+            val yuvImage = YuvImage(nv21, ImageFormat.NV21, width, height, null)
             val rawOut = ByteArrayOutputStream()
-            yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), 68, rawOut)
+            yuvImage.compressToJpeg(Rect(0, 0, width, height), 68, rawOut)
             val rawBytes = rawOut.toByteArray()
 
             val opts = BitmapFactory.Options().apply {
-                inSampleSize = if (image.width > 640 || image.height > 640) 2 else 1
+                inSampleSize = if (width > 640 || height > 640) 2 else 1
             }
             val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return null
 
@@ -225,17 +235,20 @@ object CallVideoCodec {
 
             val result = jpegOut.toByteArray()
             if (result.size > 65_000) null else result
-        } catch (e: Exception) {
-            Log.w(TAG, "Frame encode skipped: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Frame encode skipped: ${t.message}")
             null
         }
     }
 
     fun decodeJpegToBitmap(jpegBytes: ByteArray): Bitmap? {
         if (jpegBytes.isEmpty() || jpegBytes.size > 90_000) return null
-        return runCatching {
+        return try {
             BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
-        }.getOrNull()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Frame decode skipped: ${t.message}")
+            null
+        }
     }
 
     private fun yuv420888ToNv21(image: ImageProxy): ByteArray? {
@@ -243,44 +256,55 @@ object CallVideoCodec {
         val width = image.width
         val height = image.height
         val ySize = width * height
-        val uvSize = width * height / 2
+        val chromaHeight = height / 2
+        val chromaWidth = width / 2
+        val uvSize = chromaWidth * chromaHeight * 2
         val nv21 = ByteArray(ySize + uvSize)
 
-        val yBuffer = image.planes[0].buffer
-        val uBuffer = image.planes[1].buffer
-        val vBuffer = image.planes[2].buffer
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
 
-        val yRowStride = image.planes[0].rowStride
-        val yPixelStride = image.planes[0].pixelStride
+        val yBuffer = yPlane.buffer.duplicate()
+        val uBuffer = uPlane.buffer.duplicate()
+        val vBuffer = vPlane.buffer.duplicate()
+
+        val yLimit = yBuffer.limit()
+        val uLimit = uBuffer.limit()
+        val vLimit = vBuffer.limit()
+
+        val yRowStride = yPlane.rowStride
+        val yPixelStride = yPlane.pixelStride
         var outPos = 0
 
         for (row in 0 until height) {
             val rowStart = row * yRowStride
-            if (yPixelStride == 1 && yRowStride == width) {
+            if (yPixelStride == 1 && yRowStride == width && rowStart + width <= yLimit) {
                 yBuffer.position(rowStart)
                 yBuffer.get(nv21, outPos, width)
                 outPos += width
             } else {
                 for (col in 0 until width) {
-                    nv21[outPos++] = yBuffer.get(rowStart + col * yPixelStride)
+                    val idx = rowStart + col * yPixelStride
+                    nv21[outPos++] = if (idx in 0 until yLimit) yBuffer.get(idx) else 0
                 }
             }
         }
 
-        val chromaHeight = height / 2
-        val chromaWidth = width / 2
-        val uRowStride = image.planes[1].rowStride
-        val uPixelStride = image.planes[1].pixelStride
-        val vRowStride = image.planes[2].rowStride
-        val vPixelStride = image.planes[2].pixelStride
+        val uRowStride = uPlane.rowStride
+        val uPixelStride = uPlane.pixelStride
+        val vRowStride = vPlane.rowStride
+        val vPixelStride = vPlane.pixelStride
 
         for (row in 0 until chromaHeight) {
             val uRowStart = row * uRowStride
             val vRowStart = row * vRowStride
             for (col in 0 until chromaWidth) {
                 if (outPos + 1 >= nv21.size) break
-                nv21[outPos++] = vBuffer.get(vRowStart + col * vPixelStride)
-                nv21[outPos++] = uBuffer.get(uRowStart + col * uPixelStride)
+                val vIdx = vRowStart + col * vPixelStride
+                val uIdx = uRowStart + col * uPixelStride
+                nv21[outPos++] = if (vIdx in 0 until vLimit) vBuffer.get(vIdx) else 128.toByte()
+                nv21[outPos++] = if (uIdx in 0 until uLimit) uBuffer.get(uIdx) else 128.toByte()
             }
         }
         return nv21
@@ -291,24 +315,40 @@ object CallVideoCodec {
 
 /**
  * Real-time Android VoIP audio engine for Elzi voice & video calls.
- * Handles hardware echo cancellation, noise suppression, speaker/earpiece routing,
- * ringback/incoming ringtones, AudioRecord capture, and AudioTrack playback.
+ *
+ * Crash-hardened concurrency design:
+ * - Ringtone / ToneGenerator lifecycle is strictly guarded by [ringLock] so native ToneGenerator
+ *   is NEVER double-released concurrently when a call transitions from ringing -> connected.
+ * - AudioTrack creation, writes, and teardown are serialized on a single-threaded playback loop
+ *   fed by a bounded [Channel], completely preventing native AudioFlinger write-vs-release races.
+ * - AudioRecord initialization runs off the Main thread with OEM fallback from VOICE_COMMUNICATION
+ *   to MIC and guarded hardware audio effects (AEC/NS/AGC).
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ElziCallAudioEngine(context: Context) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var recordJob: Job? = null
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.w(TAG, "Recovered from call audio error: ${throwable.message}")
+    }
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+    private val controlDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val playbackDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    private val ringLock = Any()
+    private val sessionGeneration = AtomicLong(0L)
+    private val connectedAudioActive = AtomicBoolean(false)
+    private val micStartingOrActive = AtomicBoolean(false)
+
     private var ringtoneJob: Job? = null
     private var activeRingtone: Ringtone? = null
     private var toneGenerator: ToneGenerator? = null
 
-    private var audioRecord: AudioRecord? = null
-    private var audioTrack: AudioTrack? = null
-    private var echoCanceler: AcousticEchoCanceler? = null
-    private var noiseSuppressor: NoiseSuppressor? = null
-    private var autoGainControl: AutomaticGainControl? = null
+    private var recordJob: Job? = null
+    private var playbackJob: Job? = null
+    private var playbackChannel: Channel<ByteArray>? = null
+    private var activeChunkCallback: ((ByteArray, Float) -> Unit)? = null
 
     @Volatile
     private var muted: Boolean = false
@@ -328,64 +368,146 @@ class ElziCallAudioEngine(context: Context) {
     private val _micHardwareActive = MutableStateFlow(false)
     val micHardwareActive: StateFlow<Boolean> = _micHardwareActive.asStateFlow()
 
+    fun isConnectedAudioRunning(): Boolean = connectedAudioActive.get()
+
     fun hasRecordAudioPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(
-            appContext,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
+        return try {
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun startRinging(isIncoming: Boolean) {
         stopRinging()
-        ringtoneJob = engineScope.launch {
+        val gen = sessionGeneration.incrementAndGet()
+        ringtoneJob = engineScope.launch(controlDispatcher) {
+            if (sessionGeneration.get() != gen) return@launch
             if (isIncoming) {
-                val startedSystemRing = runCatching {
+                val startedSystemRing = try {
                     val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                         ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                    val rt = RingtoneManager.getRingtone(appContext, uri)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        rt?.isLooping = true
+                    val rt = uri?.let { RingtoneManager.getRingtone(appContext, it) }
+                    if (rt != null) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            rt.isLooping = true
+                        }
+                        synchronized(ringLock) {
+                            if (sessionGeneration.get() == gen) {
+                                activeRingtone = rt
+                                rt.play()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    } else {
+                        false
                     }
-                    rt?.play()
-                    activeRingtone = rt
-                    rt != null
-                }.getOrDefault(false)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "System ringtone unavailable: ${t.message}")
+                    false
+                }
 
-                if (!startedSystemRing) {
-                    playToneLoop(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 650L, 1800L)
+                if (!startedSystemRing && sessionGeneration.get() == gen) {
+                    playToneLoop(gen, ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 650L, 1800L)
                 }
             } else {
                 // Outgoing ringback cadence (1.2s tone, 2.4s silence)
-                playToneLoop(ToneGenerator.TONE_SUP_RINGTONE, 1200L, 2400L)
+                playToneLoop(gen, ToneGenerator.TONE_SUP_RINGTONE, 1200L, 2400L)
             }
         }
     }
 
-    private suspend fun playToneLoop(toneType: Int, toneDurationMs: Long, pauseMs: Long) {
-        val gen = runCatching {
-            ToneGenerator(AudioManager.STREAM_VOICE_CALL, 55)
-        }.getOrNull() ?: return
-        toneGenerator = gen
+    private suspend fun playToneLoop(
+        gen: Long,
+        toneType: Int,
+        toneDurationMs: Long,
+        pauseMs: Long,
+    ) {
+        val genTone = try {
+            ToneGenerator(AudioManager.STREAM_VOICE_CALL, 50)
+        } catch (t: Throwable) {
+            Log.w(TAG, "ToneGenerator init skipped: ${t.message}")
+            null
+        } ?: return
+
+        val registered = synchronized(ringLock) {
+            if (sessionGeneration.get() == gen) {
+                toneGenerator = genTone
+                true
+            } else {
+                false
+            }
+        }
+        if (!registered) {
+            try {
+                genTone.release()
+            } catch (_: Throwable) {
+            }
+            return
+        }
+
         try {
-            while (engineScope.isActive) {
-                runCatching { gen.startTone(toneType, toneDurationMs.toInt()) }
+            while (currentCoroutineContext().isActive && sessionGeneration.get() == gen) {
+                synchronized(ringLock) {
+                    if (toneGenerator === genTone && sessionGeneration.get() == gen) {
+                        try {
+                            genTone.startTone(toneType, toneDurationMs.toInt())
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
                 delay(toneDurationMs + pauseMs)
             }
         } finally {
-            runCatching { gen.stopTone() }
-            runCatching { gen.release() }
-            if (toneGenerator === gen) toneGenerator = null
+            // Single-owner synchronized release prevents double-free SIGSEGV in native ToneGenerator
+            releaseToneGeneratorSafely(genTone)
+        }
+    }
+
+    private fun releaseToneGeneratorSafely(target: ToneGenerator? = null) {
+        val toRelease: ToneGenerator? = synchronized(ringLock) {
+            val current = toneGenerator
+            if (target == null || current === target) {
+                toneGenerator = null
+                current
+            } else {
+                null
+            }
+        }
+        if (toRelease != null) {
+            try {
+                toRelease.stopTone()
+            } catch (_: Throwable) {
+            }
+            try {
+                toRelease.release()
+            } catch (_: Throwable) {
+            }
         }
     }
 
     fun stopRinging() {
+        sessionGeneration.incrementAndGet()
         ringtoneJob?.cancel()
         ringtoneJob = null
-        runCatching { activeRingtone?.stop() }
-        activeRingtone = null
-        runCatching { toneGenerator?.stopTone() }
-        runCatching { toneGenerator?.release() }
-        toneGenerator = null
+
+        val rtToStop: Ringtone? = synchronized(ringLock) {
+            val current = activeRingtone
+            activeRingtone = null
+            current
+        }
+        if (rtToStop != null) {
+            try {
+                rtToStop.stop()
+            } catch (_: Throwable) {
+            }
+        }
+        releaseToneGeneratorSafely()
     }
 
     fun setMuted(isMuted: Boolean) {
@@ -397,8 +519,14 @@ class ElziCallAudioEngine(context: Context) {
 
     fun setSpeakerphone(enabled: Boolean) {
         speakerphoneEnabled = enabled
+        engineScope.launch(controlDispatcher) {
+            applySpeakerphoneInternal(enabled)
+        }
+    }
+
+    private fun applySpeakerphoneInternal(enabled: Boolean) {
         val am = audioManager ?: return
-        runCatching {
+        try {
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = am.availableCommunicationDevices
@@ -417,8 +545,8 @@ class ElziCallAudioEngine(context: Context) {
                 @Suppress("DEPRECATION")
                 am.isSpeakerphoneOn = enabled
             }
-        }.onFailure { err ->
-            Log.w(TAG, "Audio route switch skipped: ${err.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Audio route switch skipped: ${t.message}")
         }
     }
 
@@ -428,61 +556,143 @@ class ElziCallAudioEngine(context: Context) {
         onEncodedAudioChunk: (encodedAdpcm: ByteArray, audioLevel: Float) -> Unit,
     ) {
         stopRinging()
-        stopCallAudio()
+        stopCallAudioInternal(resetAudioMode = false)
 
         muted = initialMuted
         speakerphoneEnabled = initialSpeakerOn
+        activeChunkCallback = onEncodedAudioChunk
+        connectedAudioActive.set(true)
         isCapturing = true
 
-        // Configure communication audio mode & output routing
-        setSpeakerphone(initialSpeakerOn)
+        val gen = sessionGeneration.incrementAndGet()
 
-        // Initialize AudioTrack for incoming E2EE speech playback
-        initPlaybackTrack()
+        // 1. Apply communication audio routing off the Main thread
+        engineScope.launch(controlDispatcher) {
+            if (sessionGeneration.get() == gen && connectedAudioActive.get()) {
+                applySpeakerphoneInternal(initialSpeakerOn)
+            }
+        }
 
-        // Initialize AudioRecord for outgoing E2EE speech capture (if RECORD_AUDIO granted)
+        // 2. Start single-consumer serialized AudioTrack playback loop
+        val channel = Channel<ByteArray>(
+            capacity = 8,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+        playbackChannel = channel
+        playbackJob = engineScope.launch(playbackDispatcher) {
+            var track: AudioTrack? = null
+            try {
+                track = createPlaybackTrackSafely()
+                for (encodedAdpcm in channel) {
+                    if (!isActive || sessionGeneration.get() != gen) break
+                    val pcm = ImaAdpcmCodec.decode(encodedAdpcm)
+                    if (pcm.isEmpty()) continue
+                    _remoteAudioLevel.value = ImaAdpcmCodec.computeNormalizedRms(pcm)
+                    val currentTrack = track ?: continue
+                    try {
+                        if (currentTrack.state == AudioTrack.STATE_INITIALIZED) {
+                            if (currentTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                currentTrack.play()
+                            }
+                            currentTrack.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                        }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "AudioTrack write skipped: ${t.message}")
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "AudioTrack playback loop ended: ${t.message}")
+            } finally {
+                _remoteAudioLevel.value = 0f
+                if (track != null) {
+                    try {
+                        if (track.state == AudioTrack.STATE_INITIALIZED) {
+                            track.pause()
+                            track.flush()
+                            track.stop()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        track.release()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+
+        // 3. Start AudioRecord capture if RECORD_AUDIO permission is already granted
+        ensureMicCaptureStarted(gen, onEncodedAudioChunk)
+    }
+
+    /**
+     * Safely activates outgoing microphone capture if the user granted RECORD_AUDIO mid-call,
+     * without tearing down the active playback track or network observer.
+     */
+    fun ensureMicCaptureIfConnected() {
+        if (!connectedAudioActive.get()) return
+        if (micStartingOrActive.get()) return
+        val callback = activeChunkCallback ?: return
+        ensureMicCaptureStarted(sessionGeneration.get(), callback)
+    }
+
+    private fun ensureMicCaptureStarted(
+        gen: Long,
+        onEncodedAudioChunk: (encodedAdpcm: ByteArray, audioLevel: Float) -> Unit,
+    ) {
         if (!hasRecordAudioPermission()) {
             _micHardwareActive.value = false
             Log.w(TAG, "RECORD_AUDIO not granted — listening only until mic permission is granted")
             return
         }
+        if (!micStartingOrActive.compareAndSet(false, true)) return
 
-        recordJob = engineScope.launch {
-            val minBuf = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE_HZ,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(FRAME_SAMPLES * 2)
-
-            val recorder = runCatching {
-                AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    SAMPLE_RATE_HZ,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(minBuf * 2, FRAME_SAMPLES * 4),
-                )
-            }.getOrNull()
-
-            if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-                runCatching { recorder?.release() }
-                _micHardwareActive.value = false
-                Log.w(TAG, "AudioRecord unavailable on this device")
-                return@launch
-            }
-
-            audioRecord = recorder
-            attachHardwareAudioEffects(recorder.audioSessionId)
-
-            val pcmBuffer = ShortArray(FRAME_SAMPLES)
+        recordJob?.cancel()
+        recordJob = engineScope.launch(Dispatchers.IO) {
+            var recorder: AudioRecord? = null
+            var aec: AcousticEchoCanceler? = null
+            var ns: NoiseSuppressor? = null
+            var agc: AutomaticGainControl? = null
             try {
+                if (sessionGeneration.get() != gen || !isCapturing) return@launch
+                recorder = createAudioRecordSafely()
+                if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    Log.w(TAG, "AudioRecord unavailable on this device")
+                    return@launch
+                }
+
+                // Attach hardware voice processing effects safely (guarded against OEM HAL crashes)
+                val sessionId = recorder.audioSessionId
+                if (sessionId != AudioManager.ERROR && sessionId > 0) {
+                    aec = try {
+                        if (AcousticEchoCanceler.isAvailable()) {
+                            AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+                        } else null
+                    } catch (_: Throwable) { null }
+                    ns = try {
+                        if (NoiseSuppressor.isAvailable()) {
+                            NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+                        } else null
+                    } catch (_: Throwable) { null }
+                    agc = try {
+                        if (AutomaticGainControl.isAvailable()) {
+                            AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+                        } else null
+                    } catch (_: Throwable) { null }
+                }
+
+                val pcmBuffer = ShortArray(FRAME_SAMPLES)
                 recorder.startRecording()
                 _micHardwareActive.value = true
 
-                while (isActive && isCapturing) {
+                while (isActive && isCapturing && sessionGeneration.get() == gen) {
                     var filled = 0
-                    while (filled < FRAME_SAMPLES && isActive && isCapturing) {
-                        val read = recorder.read(pcmBuffer, filled, FRAME_SAMPLES - filled)
+                    while (filled < FRAME_SAMPLES && isActive && isCapturing && sessionGeneration.get() == gen) {
+                        val read = try {
+                            recorder.read(pcmBuffer, filled, FRAME_SAMPLES - filled)
+                        } catch (_: Throwable) {
+                            -1
+                        }
                         if (read > 0) {
                             filled += read
                         } else {
@@ -490,7 +700,7 @@ class ElziCallAudioEngine(context: Context) {
                             break
                         }
                     }
-                    if (!isActive || !isCapturing || filled <= 0) continue
+                    if (!isActive || !isCapturing || sessionGeneration.get() != gen || filled <= 0) continue
 
                     if (muted) {
                         _localAudioLevel.value = 0f
@@ -503,30 +713,97 @@ class ElziCallAudioEngine(context: Context) {
                     // Compress 16-bit PCM 4:1 using self-contained IMA-ADPCM frame
                     val encoded = ImaAdpcmCodec.encode(pcmBuffer, filled)
                     if (encoded.isNotEmpty()) {
-                        onEncodedAudioChunk(encoded, level)
+                        try {
+                            onEncodedAudioChunk(encoded, level)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Encoded audio chunk dispatch skipped: ${t.message}")
+                        }
                     }
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Call audio capture loop ended: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Call audio capture loop ended: ${t.message}")
             } finally {
+                micStartingOrActive.set(false)
                 _micHardwareActive.value = false
                 _localAudioLevel.value = 0f
-                releaseAudioEffects()
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
-                if (audioRecord === recorder) audioRecord = null
+                try { aec?.release() } catch (_: Throwable) {}
+                try { ns?.release() } catch (_: Throwable) {}
+                try { agc?.release() } catch (_: Throwable) {}
+                if (recorder != null) {
+                    try {
+                        if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            recorder.stop()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        recorder.release()
+                    } catch (_: Throwable) {
+                    }
+                }
             }
         }
     }
 
-    private fun initPlaybackTrack() {
-        val minBuf = AudioTrack.getMinBufferSize(
-            SAMPLE_RATE_HZ,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(FRAME_SAMPLES * 2)
+    private fun createAudioRecordSafely(): AudioRecord? {
+        val rawMinBuf = try {
+            AudioRecord.getMinBufferSize(
+                SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+        } catch (_: Throwable) {
+            AudioRecord.ERROR_BAD_VALUE
+        }
+        val bufferBytes = if (rawMinBuf > 0) {
+            maxOf(rawMinBuf * 2, FRAME_SAMPLES * 4)
+        } else {
+            FRAME_SAMPLES * 4
+        }
 
-        val track = runCatching {
+        // Try VOICE_COMMUNICATION first (hardware AEC), then fall back to MIC for strict OEM HALs
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.MIC,
+        )
+        for (source in sources) {
+            val candidate = try {
+                AudioRecord(
+                    source,
+                    SAMPLE_RATE_HZ,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferBytes,
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "AudioRecord source $source failed: ${t.message}")
+                null
+            }
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                return candidate
+            }
+            try { candidate?.release() } catch (_: Throwable) {}
+        }
+        return null
+    }
+
+    private fun createPlaybackTrackSafely(): AudioTrack? {
+        val rawMinBuf = try {
+            AudioTrack.getMinBufferSize(
+                SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+        } catch (_: Throwable) {
+            AudioTrack.ERROR_BAD_VALUE
+        }
+        val bufferBytes = if (rawMinBuf > 0) {
+            maxOf(rawMinBuf * 2, FRAME_SAMPLES * 4)
+        } else {
+            FRAME_SAMPLES * 4
+        }
+
+        val track = try {
             AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -541,92 +818,66 @@ class ElziCallAudioEngine(context: Context) {
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .build()
                 )
-                .setBufferSizeInBytes(maxOf(minBuf * 2, FRAME_SAMPLES * 4))
+                .setBufferSizeInBytes(bufferBytes)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
-        }.getOrNull()
+        } catch (t: Throwable) {
+            Log.w(TAG, "AudioTrack init failed: ${t.message}")
+            null
+        }
 
         if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
-            runCatching { track.play() }
-            audioTrack = track
-        } else {
-            runCatching { track?.release() }
+            try {
+                track.play()
+            } catch (_: Throwable) {
+            }
+            return track
         }
+        try { track?.release() } catch (_: Throwable) {}
+        return null
     }
 
     fun playRemoteEncodedAudio(encodedAdpcm: ByteArray) {
-        if (encodedAdpcm.isEmpty()) return
-        engineScope.launch {
-            val pcm = ImaAdpcmCodec.decode(encodedAdpcm)
-            if (pcm.isEmpty()) return@launch
-            _remoteAudioLevel.value = ImaAdpcmCodec.computeNormalizedRms(pcm)
-            val track = audioTrack ?: return@launch
-            runCatching {
-                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    track.play()
-                }
-                track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
-            }
-        }
-    }
-
-    private fun attachHardwareAudioEffects(sessionId: Int) {
-        runCatching {
-            if (AcousticEchoCanceler.isAvailable()) {
-                echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
-            }
-        }
-        runCatching {
-            if (NoiseSuppressor.isAvailable()) {
-                noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
-            }
-        }
-        runCatching {
-            if (AutomaticGainControl.isAvailable()) {
-                autoGainControl = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
-            }
-        }
-    }
-
-    private fun releaseAudioEffects() {
-        runCatching { echoCanceler?.release() }
-        echoCanceler = null
-        runCatching { noiseSuppressor?.release() }
-        noiseSuppressor = null
-        runCatching { autoGainControl?.release() }
-        autoGainControl = null
+        if (encodedAdpcm.isEmpty() || !connectedAudioActive.get()) return
+        playbackChannel?.trySend(encodedAdpcm)
     }
 
     fun stopCallAudio() {
+        stopCallAudioInternal(resetAudioMode = true)
+    }
+
+    private fun stopCallAudioInternal(resetAudioMode: Boolean) {
+        sessionGeneration.incrementAndGet()
+        connectedAudioActive.set(false)
         isCapturing = false
+        activeChunkCallback = null
+
         recordJob?.cancel()
         recordJob = null
-        releaseAudioEffects()
+        micStartingOrActive.set(false)
 
-        runCatching { audioRecord?.stop() }
-        runCatching { audioRecord?.release() }
-        audioRecord = null
-
-        runCatching { audioTrack?.pause() }
-        runCatching { audioTrack?.flush() }
-        runCatching { audioTrack?.stop() }
-        runCatching { audioTrack?.release() }
-        audioTrack = null
+        playbackChannel?.close()
+        playbackChannel = null
+        playbackJob?.cancel()
+        playbackJob = null
 
         _localAudioLevel.value = 0f
         _remoteAudioLevel.value = 0f
         _micHardwareActive.value = false
 
-        val am = audioManager
-        if (am != null) {
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    am.clearCommunicationDevice()
-                } else {
-                    @Suppress("DEPRECATION")
-                    am.isSpeakerphoneOn = false
+        if (resetAudioMode) {
+            engineScope.launch(controlDispatcher) {
+                val am = audioManager ?: return@launch
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        am.clearCommunicationDevice()
+                    } else {
+                        @Suppress("DEPRECATION")
+                        am.isSpeakerphoneOn = false
+                    }
+                    am.mode = AudioManager.MODE_NORMAL
+                } catch (_: Throwable) {
                 }
-                am.mode = AudioManager.MODE_NORMAL
             }
         }
     }

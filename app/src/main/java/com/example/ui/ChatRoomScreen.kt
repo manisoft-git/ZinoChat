@@ -82,6 +82,7 @@ import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Keyboard
@@ -176,9 +177,12 @@ import com.example.data.ChatNicknameStore
 import com.example.data.ChatReadCursorStore
 import com.example.data.ChatThemeStore
 import com.example.data.DecryptedMessage
+import com.example.data.DecryptedPinnedMessage
 import com.example.data.DirectoryProfile
+import com.example.data.ElziContactCard
 import com.example.data.ElziMessageFormatter
 import com.example.data.ElziSticker
+import com.example.data.GroupInvite
 import com.example.data.MessageReminderStore
 import com.example.data.OFFICIAL_ADMIN_SENDER
 import com.example.data.PinnedMessageStore
@@ -189,6 +193,7 @@ import com.example.data.UiState
 import com.example.data.VideoStoryMetadata
 import com.example.data.ViewOnceStore
 import com.example.data.VoiceWaveformGenerator
+import com.example.data.computeUnreadDividerPosition
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.LocalElziColors
 import kotlinx.coroutines.launch
@@ -283,6 +288,18 @@ fun ChatRoomScreen(
     onInspectVideo: suspend (Uri) -> Result<VideoStoryMetadata> = { Result.failure(UnsupportedOperationException()) },
     onSendVideoUri: (Uri, String, Long, Long, ReplyContext?) -> Unit = { _, _, _, _, _ -> },
     onResolveEncryptedVideoFile: suspend (DecryptedMessage) -> File? = { null },
+    sharedPins: List<DecryptedPinnedMessage> = emptyList(),
+    allowSharedPins: Boolean = true,
+    maxPinnedMessages: Int = 3,
+    onPinMessageShared: (DecryptedMessage, Long) -> Unit = { _, _ -> },
+    onUnpinMessageShared: (String) -> Unit = {},
+    allowGroupInvites: Boolean = true,
+    onLookupGroupInvite: (rawCode: String, onResult: (Result<GroupInvite?>) -> Unit) -> Unit = { _, cb -> cb(Result.success(null)) },
+    onCreateOrRotateGroupInvite: (maxUses: Long, durationHours: Long, onResult: (Result<GroupInvite>) -> Unit) -> Unit = { _, _, _ -> },
+    onRevokeGroupInvite: (onDone: () -> Unit) -> Unit = { it() },
+    onSendContactCard: (DirectoryProfile, ReplyContext?) -> Unit = { _, _ -> },
+    onOpenContactCardChat: (ElziContactCard) -> Unit = {},
+    onCallContactCard: (ElziContactCard) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (showBackButton) {
@@ -331,8 +348,41 @@ fun ChatRoomScreen(
     var showBulkForwardDialog by remember { mutableStateOf(false) }
     var showManageSnippetsSheet by remember { mutableStateOf(false) }
     var activeThreadRootId by remember(chatItem.thread.id) { mutableStateOf<String?>(null) }
+    var pinDurationTarget by remember(chatItem.thread.id) { mutableStateOf<DecryptedMessage?>(null) }
+    var showPinnedVaultSheet by remember(chatItem.thread.id) { mutableStateOf(false) }
+    var infoTarget by remember(chatItem.thread.id) { mutableStateOf<DecryptedMessage?>(null) }
     var lastLocalSendMs by remember(chatItem.thread.id) { mutableLongStateOf(0L) }
     var remainingSlowModeSec by remember(chatItem.thread.id) { mutableIntStateOf(0) }
+
+    val combinedPins = remember(sharedPins, pinnedSummary) {
+        val merged = mutableListOf<DecryptedPinnedMessage>()
+        merged.addAll(sharedPins)
+        if (pinnedSummary != null && merged.none { it.messageId == pinnedSummary.messageId }) {
+            merged.add(
+                DecryptedPinnedMessage(
+                    messageId = pinnedSummary.messageId,
+                    senderName = pinnedSummary.senderName,
+                    pinnedByUid = currentUserId,
+                    pinnedByName = "You (Local)",
+                    snippet = pinnedSummary.snippet,
+                    pinnedAtMs = 0L,
+                    expiresAtMs = 0L,
+                    isShared = false,
+                )
+            )
+        }
+        merged
+    }
+
+    val groupMentionMembers = remember(chatItem.isGroup, chatItem.thread.participantUids, directoryProfiles, currentUserId) {
+        if (!chatItem.isGroup) emptyList()
+        else {
+            val uidSet = chatItem.thread.participantUids.toSet()
+            directoryProfiles
+                .filter { it.userId in uidSet && it.userId != currentUserId }
+                .sortedBy { it.displayName.lowercase() }
+        }
+    }
 
     BackHandler(enabled = selectedMessageIds.isNotEmpty()) {
         selectedMessageIds = emptySet()
@@ -341,6 +391,7 @@ fun ChatRoomScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showGroupGovernanceSheet by remember(chatItem.thread.id) { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
+    var showContactPickerSheet by remember { mutableStateOf(false) }
     var showEmojiStickerTray by remember(chatItem.thread.id) { mutableStateOf(false) }
     var showCreatePollSheet by remember { mutableStateOf(false) }
     var showCreateChecklistSheet by remember { mutableStateOf(false) }
@@ -491,10 +542,31 @@ fun ChatRoomScreen(
             if (matchesFilter && matchesText) index else null
         }
     }
+    val initialReadCursorMs = remember(chatItem.thread.id) {
+        ChatReadCursorStore.cursors.value[chatItem.thread.id] ?: 0L
+    }
+    val unreadDividerInfo = remember(messagesList, currentUserId, initialReadCursorMs) {
+        computeUnreadDividerPosition(messagesList, currentUserId, initialReadCursorMs)
+    }
+    var hasInitialScrolled by remember(chatItem.thread.id) { mutableStateOf(false) }
+
     val showJumpToBottom by remember(messagesList.size) {
         derivedStateOf {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             messagesList.size > 4 && lastVisible < messagesList.size - 2
+        }
+    }
+    val unreadBelowCount by remember(messagesList, currentUserId) {
+        derivedStateOf {
+            if (messagesList.isEmpty()) 0
+            else {
+                val lastVisibleItemIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                val lastVisibleMsgIdx = (lastVisibleItemIdx - 1).coerceAtLeast(-1)
+                if (lastVisibleMsgIdx >= messagesList.lastIndex) 0
+                else messagesList.subList(lastVisibleMsgIdx + 1, messagesList.size).count { msg ->
+                    msg.senderUid != currentUserId && !msg.deleted
+                }
+            }
         }
     }
 
@@ -518,7 +590,17 @@ fun ChatRoomScreen(
         )
         ChatReadCursorStore.markRead(context, chatItem.thread.id, latestTs)
         if (messagesList.isNotEmpty() && !isSearchOpen && pendingJumpToMessageId == null) {
-            listState.animateScrollToItem(messagesList.size)
+            if (!hasInitialScrolled) {
+                hasInitialScrolled = true
+                val dividerPos = unreadDividerInfo
+                if (dividerPos != null && dividerPos.second >= 4) {
+                    listState.scrollToItem((dividerPos.first + 1).coerceAtMost(messagesList.size))
+                } else {
+                    listState.animateScrollToItem(messagesList.size)
+                }
+            } else if (!showJumpToBottom) {
+                listState.animateScrollToItem(messagesList.size)
+            }
             onMarkVisibleRead(messagesList)
         }
     }
@@ -1086,20 +1168,31 @@ fun ChatRoomScreen(
             OfflineStatusBanner()
         }
 
-        if (pinnedSummary != null) {
-            PinnedMessageBanner(
-                pin = pinnedSummary,
-                onJumpToMessage = {
-                    val idx = messagesList.indexOfFirst { it.id == pinnedSummary.messageId }
+        if (combinedPins.isNotEmpty()) {
+            SharedPinnedCarouselBanner(
+                pins = combinedPins,
+                canUnpin = !chatItem.isGroup || !chatItem.thread.isAdminOnlyPosting || isGroupAdmin,
+                onJumpToMessage = { targetId ->
+                    val idx = messagesList.indexOfFirst { it.id == targetId }
                     if (idx >= 0) {
-                        uiScope.launch { listState.animateScrollToItem(idx + 1) }
+                        uiScope.launch {
+                            highlightedMessageId = targetId
+                            listState.animateScrollToItem(idx + 1)
+                            kotlinx.coroutines.delay(2_200L)
+                            if (highlightedMessageId == targetId) highlightedMessageId = null
+                        }
                     } else {
                         onShowMessage("Pinned message is outside the current window")
                     }
                 },
-                onUnpin = {
-                    PinnedMessageStore.unpinMessage(context, chatItem.thread.id)
-                    onShowMessage("Message unpinned")
+                onOpenVaultSheet = { showPinnedVaultSheet = true },
+                onUnpin = { pin ->
+                    if (pin.isShared) {
+                        onUnpinMessageShared(pin.messageId)
+                    } else {
+                        PinnedMessageStore.unpinMessage(context, chatItem.thread.id)
+                        onShowMessage("Local pin removed")
+                    }
                 },
             )
         }
@@ -1235,6 +1328,9 @@ fun ChatRoomScreen(
                                     label = ElziMessageFormatter.formatDateHeader(msg.createdAtMs),
                                 )
                             }
+                            if (unreadDividerInfo != null && index == unreadDividerInfo.first) {
+                                UnreadMessagesDividerBanner(unreadCount = unreadDividerInfo.second)
+                            }
                             val isOutgoing = msg.senderUid == currentUserId
                             val isSelectionMode = selectedMessageIds.isNotEmpty()
                             val isSelected = msg.id in selectedMessageIds
@@ -1302,6 +1398,8 @@ fun ChatRoomScreen(
                                 onPlayTicTacToeMove = { cellIdx, symbol -> onPlayTicTacToeMove(msg, cellIdx, symbol) },
                                 onRetrySend = { onRetryQueuedMessage(msg.id) },
                                 onDiscardFailed = { onDiscardQueuedMessage(msg.id) },
+                                onOpenContactCardChat = onOpenContactCardChat,
+                                onCallContactCard = onCallContactCard,
                                 onSwipeReply = {
                                     if (!msg.deleted && !isSelectionMode) {
                                         replyTarget = ReplyContext(
@@ -1352,7 +1450,7 @@ fun ChatRoomScreen(
                         }
                     }
 
-                    // Jump-to-Latest FAB when scrolled up
+                    // Jump-to-Latest FAB with live unread count badge when scrolled up
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showJumpToBottom,
                         enter = fadeIn(),
@@ -1361,21 +1459,44 @@ fun ChatRoomScreen(
                             .align(Alignment.BottomEnd)
                             .padding(end = 14.dp, bottom = 14.dp),
                     ) {
-                        SmallFloatingActionButton(
-                            onClick = {
-                                if (messagesList.isNotEmpty()) {
-                                    uiScope.launch { listState.animateScrollToItem(messagesList.size) }
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            SmallFloatingActionButton(
+                                onClick = {
+                                    if (messagesList.isNotEmpty()) {
+                                        uiScope.launch { listState.animateScrollToItem(messagesList.size) }
+                                    }
+                                },
+                                shape = CircleShape,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .padding(top = if (unreadBelowCount > 0) 6.dp else 0.dp, end = if (unreadBelowCount > 0) 4.dp else 0.dp)
+                                    .testTag("jump_to_latest_fab"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = if (unreadBelowCount > 0) {
+                                        "Scroll to $unreadBelowCount unread messages"
+                                    } else {
+                                        "Scroll to latest messages"
+                                    },
+                                )
+                            }
+                            if (unreadBelowCount > 0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.testTag("jump_to_latest_unread_badge"),
+                                ) {
+                                    Text(
+                                        text = if (unreadBelowCount > 99) "99+" else unreadBelowCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
                                 }
-                            },
-                            shape = CircleShape,
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.testTag("jump_to_latest_fab"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.KeyboardArrowDown,
-                                contentDescription = "Scroll to latest messages",
-                            )
+                            }
                         }
                     }
                 }
@@ -1421,6 +1542,29 @@ fun ChatRoomScreen(
                     onSendText(quickText, null)
                 },
             )
+        }
+
+        // Live @Mention Autocomplete Bar for Group Chats
+        val activeMentionQuery = remember(chatItem.isGroup, messageDraft, isRecordingVoice, editingTarget) {
+            if (chatItem.isGroup && !isRecordingVoice && editingTarget == null) {
+                ElziMessageFormatter.extractActiveMentionQuery(messageDraft)
+            } else null
+        }
+        AnimatedVisibility(visible = activeMentionQuery != null) {
+            if (activeMentionQuery != null) {
+                GroupMentionSuggestionBar(
+                    query = activeMentionQuery,
+                    members = groupMentionMembers,
+                    canMentionEveryone = isGroupAdmin,
+                    onSelectToken = { token ->
+                        val next = ElziMessageFormatter.applyMentionToDraft(messageDraft, token)
+                        if (next.length <= 3500) {
+                            messageDraft = next
+                            ChatDraftStore.saveDraft(context, chatItem.thread.id, next)
+                        }
+                    },
+                )
+            }
         }
 
         // Quick Markdown Formatting Chips while typing
@@ -1917,192 +2061,6 @@ fun ChatRoomScreen(
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
-                            DropdownMenu(
-                                expanded = showAttachMenu,
-                                onDismissRequest = { showAttachMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(if (allowMediaUploads) "Photo from Gallery" else "Photo (Paused by Mani\$oft)") },
-                                    leadingIcon = { Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        if (!allowMediaUploads) {
-                                            onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
-                                            return@DropdownMenuItem
-                                        }
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            when {
-                                                !allowMediaUploads -> "Video (Paused by Mani\$oft)"
-                                                !allowVideoMessages -> "Video Messages (Paused by Mani\$oft)"
-                                                else -> "Encrypted Video (max ${maxVideoMessageSeconds}s)"
-                                            }
-                                        )
-                                    },
-                                    leadingIcon = { Icon(Icons.Filled.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    modifier = Modifier.testTag("attach_video_menu_item"),
-                                    onClick = {
-                                        showAttachMenu = false
-                                        if (!allowMediaUploads) {
-                                            onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
-                                            return@DropdownMenuItem
-                                        }
-                                        if (!allowVideoMessages) {
-                                            onShowMessage("Video messages are temporarily paused by Mani\$oft")
-                                            return@DropdownMenuItem
-                                        }
-                                        videoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                        )
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (allowMediaUploads) "Camera Snapshot" else "Camera (Paused by Mani\$oft)") },
-                                    leadingIcon = { Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        if (!allowMediaUploads) {
-                                            onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
-                                            return@DropdownMenuItem
-                                        }
-                                        val granted = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.CAMERA,
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (granted) {
-                                            cameraSnapLauncher.launch(null)
-                                        } else {
-                                            cameraSnapPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                        }
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (allowMediaUploads) "Document" else "Document (Paused by Mani\$oft)") },
-                                    leadingIcon = { Icon(Icons.Filled.InsertDriveFile, contentDescription = null, tint = elziColors.goldBadge) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        if (!allowMediaUploads) {
-                                            onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
-                                            return@DropdownMenuItem
-                                        }
-                                        documentPickerLauncher.launch(arrayOf("*/*"))
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Encrypted Poll") },
-                                    leadingIcon = { Icon(Icons.Filled.Poll, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showCreatePollSheet = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Shared Checklist") },
-                                    leadingIcon = { Icon(Icons.Filled.Checklist, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showCreateChecklistSheet = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Create Event & RSVP") },
-                                    leadingIcon = { Icon(Icons.Filled.Event, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showCreateEventSheet = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Split a Bill") },
-                                    leadingIcon = { Icon(Icons.Filled.Payments, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showCreateBillSplitSheet = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Play Tic-Tac-Toe") },
-                                    leadingIcon = { Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        onSendTicTacToe()
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Live Countdown") },
-                                    leadingIcon = { Icon(Icons.Filled.HourglassTop, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showCreateCountdownSheet = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Trivia Quiz") },
-                                    leadingIcon = { Icon(Icons.Filled.Quiz, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showCreateQuizSheet = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Schedule Message") },
-                                    leadingIcon = { Icon(Icons.Filled.ScheduleSend, contentDescription = null, tint = elziColors.goldBadge) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showScheduleSheet = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (whisperMode) "Turn Off Whisper" else "Secret Whisper") },
-                                    leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null, tint = elziColors.goldBadge) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        whisperMode = !whisperMode
-                                        if (whisperMode) burnTimerSec = 0
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Quick Snippets (/)") },
-                                    leadingIcon = { Icon(Icons.Filled.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showManageSnippetsSheet = true
-                                    },
-                                )
-                                if (allowBurnMessages) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                if (burnTimerSec > 0) "Burn Timer: ${burnTimerSec}s (Tap to change)"
-                                                else "Burn After Reading (15s)"
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Filled.LocalFireDepartment,
-                                                contentDescription = null,
-                                                tint = Color(0xFFD84315),
-                                            )
-                                        },
-                                        onClick = {
-                                            showAttachMenu = false
-                                            burnTimerSec = when (burnTimerSec) {
-                                                0 -> 15
-                                                15 -> 30
-                                                30 -> 60
-                                                else -> 0
-                                            }
-                                            if (burnTimerSec > 0) whisperMode = false
-                                        },
-                                    )
-                                }
-                            }
                         }
 
                         if (allowBurnMessages && editingTarget == null && pendingPhotoUri == null && pendingCameraBitmap == null) {
@@ -2509,21 +2467,36 @@ fun ChatRoomScreen(
                 }
 
                 MessageActionRow(
-                    icon = Icons.Filled.PushPin,
-                    label = "Pin to Chat Header",
+                    icon = Icons.Filled.Info,
+                    label = "Message Info & Read By",
                     tint = MaterialTheme.colorScheme.primary,
                     onClick = {
-                        val previewSnippet = ElziMessageFormatter.formatChatListPreview(
-                            selectedMsg.plaintext.ifBlank { selectedMsg.mediaFileName.ifBlank { selectedMsg.messageType } }
-                        )
-                        PinnedMessageStore.pinMessage(
-                            context = context,
-                            chatId = chatItem.thread.id,
-                            messageId = selectedMsg.id,
-                            senderName = selectedMsg.senderName,
-                            snippet = previewSnippet,
-                        )
-                        onShowMessage("Pinned to chat header")
+                        infoTarget = selectedMsg
+                        actionTarget = null
+                    },
+                )
+
+                val canPinSharedNow = allowSharedPins && (!chatItem.isGroup || !chatItem.thread.isAdminOnlyPosting || isGroupAdmin)
+                MessageActionRow(
+                    icon = Icons.Filled.PushPin,
+                    label = if (canPinSharedNow) "Pin for Everyone (E2EE)" else "Pin Locally to Header",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        if (canPinSharedNow) {
+                            pinDurationTarget = selectedMsg
+                        } else {
+                            val previewSnippet = ElziMessageFormatter.formatChatListPreview(
+                                selectedMsg.plaintext.ifBlank { selectedMsg.mediaFileName.ifBlank { selectedMsg.messageType } }
+                            )
+                            PinnedMessageStore.pinMessage(
+                                context = context,
+                                chatId = chatItem.thread.id,
+                                messageId = selectedMsg.id,
+                                senderName = selectedMsg.senderName,
+                                snippet = previewSnippet,
+                            )
+                            onShowMessage("Pinned locally to chat header")
+                        }
                         actionTarget = null
                     },
                 )
@@ -2569,6 +2542,7 @@ fun ChatRoomScreen(
                     ElziMessageFormatter.parseCountdown(selectedMsg.plaintext) == null &&
                     ElziMessageFormatter.parseQuiz(selectedMsg.plaintext) == null &&
                     ElziMessageFormatter.parseBurnMessage(selectedMsg.plaintext) == null &&
+                    ElziMessageFormatter.parseContactCard(selectedMsg.plaintext) == null &&
                     !ElziMessageFormatter.isViewOnceCaption(selectedMsg.plaintext)
                 ) {
                     MessageActionRow(
@@ -2613,6 +2587,95 @@ fun ChatRoomScreen(
                 Spacer(Modifier.height(10.dp))
             }
         }
+    }
+
+    if (showAttachMenu) {
+        ChatAttachmentTraySheet(
+            allowMediaUploads = allowMediaUploads,
+            allowVideoMessages = allowVideoMessages,
+            maxVideoMessageSeconds = maxVideoMessageSeconds,
+            allowBurnMessages = allowBurnMessages,
+            whisperMode = whisperMode,
+            burnTimerSec = burnTimerSec,
+            onPickPhoto = {
+                if (!allowMediaUploads) {
+                    onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
+                } else {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
+            },
+            onPickVideo = {
+                if (!allowMediaUploads) {
+                    onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
+                } else if (!allowVideoMessages) {
+                    onShowMessage("Video messages are temporarily paused by Mani\$oft")
+                } else {
+                    videoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                    )
+                }
+            },
+            onTakeCameraSnap = {
+                if (!allowMediaUploads) {
+                    onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
+                } else {
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.CAMERA,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        cameraSnapLauncher.launch(null)
+                    } else {
+                        cameraSnapPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                }
+            },
+            onPickDocument = {
+                if (!allowMediaUploads) {
+                    onShowMessage("Photo & file uploads are temporarily paused by Mani\$oft")
+                } else {
+                    documentPickerLauncher.launch(arrayOf("*/*"))
+                }
+            },
+            onPickContactCard = { showContactPickerSheet = true },
+            onCreatePoll = { showCreatePollSheet = true },
+            onCreateChecklist = { showCreateChecklistSheet = true },
+            onCreateEvent = { showCreateEventSheet = true },
+            onCreateBillSplit = { showCreateBillSplitSheet = true },
+            onSendTicTacToe = onSendTicTacToe,
+            onCreateCountdown = { showCreateCountdownSheet = true },
+            onCreateQuiz = { showCreateQuizSheet = true },
+            onScheduleMessage = { showScheduleSheet = true },
+            onToggleWhisper = {
+                whisperMode = !whisperMode
+                if (whisperMode) burnTimerSec = 0
+            },
+            onManageSnippets = { showManageSnippetsSheet = true },
+            onCycleBurnTimer = {
+                burnTimerSec = when (burnTimerSec) {
+                    0 -> 15
+                    15 -> 30
+                    30 -> 60
+                    else -> 0
+                }
+                if (burnTimerSec > 0) whisperMode = false
+            },
+            onDismiss = { showAttachMenu = false },
+        )
+    }
+
+    if (showContactPickerSheet) {
+        PickContactToShareSheet(
+            contacts = directoryProfiles,
+            currentUserId = currentUserId,
+            onSelectContact = { profile ->
+                onSendContactCard(profile, replyTarget)
+                replyTarget = null
+            },
+            onDismiss = { showContactPickerSheet = false },
+        )
     }
 
     val remMsg = reminderTarget
@@ -2948,6 +3011,11 @@ fun ChatRoomScreen(
             onAddMembers = onAddGroupMembers,
             onRemoveMember = onRemoveGroupMember,
             onLeaveGroup = onLeaveGroup,
+            allowGroupInvites = allowGroupInvites,
+            onLookupGroupInvite = onLookupGroupInvite,
+            onCreateOrRotateGroupInvite = onCreateOrRotateGroupInvite,
+            onRevokeGroupInvite = onRevokeGroupInvite,
+            onCopyFeedback = onShowMessage,
             onDismiss = { showGroupGovernanceSheet = false },
         )
     }
@@ -2978,6 +3046,66 @@ fun ChatRoomScreen(
                 )
             },
             onDismiss = { activeThreadRootId = null },
+        )
+    }
+
+    val pendingPinMsg = pinDurationTarget
+    if (pendingPinMsg != null) {
+        PinDurationPickerDialog(
+            maxPins = maxPinnedMessages,
+            onSelectDurationHours = { hours ->
+                onPinMessageShared(pendingPinMsg, hours)
+                pinDurationTarget = null
+            },
+            onDismiss = { pinDurationTarget = null },
+        )
+    }
+
+    if (showPinnedVaultSheet) {
+        PinnedMessagesVaultSheet(
+            pins = combinedPins,
+            maxPins = maxPinnedMessages,
+            canUnpin = !chatItem.isGroup || !chatItem.thread.isAdminOnlyPosting || isGroupAdmin,
+            onJumpToMessage = { targetId ->
+                val idx = messagesList.indexOfFirst { it.id == targetId }
+                if (idx >= 0) {
+                    uiScope.launch {
+                        highlightedMessageId = targetId
+                        listState.animateScrollToItem(idx + 1)
+                        kotlinx.coroutines.delay(2_200L)
+                        if (highlightedMessageId == targetId) highlightedMessageId = null
+                    }
+                } else {
+                    onShowMessage("Pinned message is outside the current window")
+                }
+            },
+            onUnpin = { pin ->
+                if (pin.isShared) {
+                    onUnpinMessageShared(pin.messageId)
+                } else {
+                    PinnedMessageStore.unpinMessage(context, chatItem.thread.id)
+                    onShowMessage("Local pin removed")
+                }
+            },
+            onDismiss = { showPinnedVaultSheet = false },
+        )
+    }
+
+    val activeInfoMsg = infoTarget
+    if (activeInfoMsg != null) {
+        val infoReplyCount = repliesByParentId[activeInfoMsg.id]?.size ?: 0
+        val canPinFromInfo = allowSharedPins && (!chatItem.isGroup || !chatItem.thread.isAdminOnlyPosting || isGroupAdmin)
+        MessageInfoAuditSheet(
+            message = activeInfoMsg,
+            chatItem = chatItem,
+            currentUserId = currentUserId,
+            directoryProfiles = directoryProfiles,
+            replyCount = infoReplyCount,
+            canPinShared = canPinFromInfo,
+            onPinClick = { pinDurationTarget = activeInfoMsg },
+            onStarClick = { onStarMessage(activeInfoMsg) },
+            onOpenThreadClick = { activeThreadRootId = activeInfoMsg.id },
+            onDismiss = { infoTarget = null },
         )
     }
 
@@ -3173,6 +3301,8 @@ private fun MessageBubble(
     onPlayTicTacToeMove: (Int, String) -> Unit,
     onRetrySend: () -> Unit = {},
     onDiscardFailed: () -> Unit = {},
+    onOpenContactCardChat: (ElziContactCard) -> Unit = {},
+    onCallContactCard: (ElziContactCard) -> Unit = {},
     onSwipeReply: () -> Unit,
     onQuotedReplyClick: () -> Unit,
     onLongPress: () -> Unit,
@@ -3295,6 +3425,24 @@ private fun MessageBubble(
             parsedBurn == null
         ) {
             ElziMessageFormatter.parseWhisper(message.plaintext)
+        } else null
+    }
+    val parsedContactCard = remember(message.id, message.plaintext, message.deleted) {
+        if (
+            !message.deleted &&
+            message.messageType == "text" &&
+            parsedPoll == null &&
+            parsedChecklist == null &&
+            parsedEvent == null &&
+            parsedSticker == null &&
+            parsedTicTacToe == null &&
+            parsedBillSplit == null &&
+            parsedCountdown == null &&
+            parsedQuiz == null &&
+            parsedBurn == null &&
+            parsedWhisper == null
+        ) {
+            ElziMessageFormatter.parseContactCard(message.plaintext)
         } else null
     }
 
@@ -3902,6 +4050,18 @@ private fun MessageBubble(
                                 primaryTextColor = primaryBubbleTextColor,
                                 secondaryTextColor = secondaryBubbleTextColor,
                                 searchQuery = searchQuery,
+                            )
+                        }
+
+                        parsedContactCard != null -> {
+                            EncryptedContactCardBubble(
+                                card = parsedContactCard,
+                                currentUserId = currentUserId,
+                                isOutgoing = isOutgoing,
+                                primaryTextColor = primaryBubbleTextColor,
+                                secondaryTextColor = secondaryBubbleTextColor,
+                                onMessageClick = { onOpenContactCardChat(parsedContactCard) },
+                                onCallClick = { onCallContactCard(parsedContactCard) },
                             )
                         }
 

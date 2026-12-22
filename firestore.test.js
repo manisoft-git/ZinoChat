@@ -1575,6 +1575,795 @@ test("14. E2EE in-chat video messages & chunks enforce zero-knowledge participan
   );
 });
 
+// 15. Shared Real-Time E2EE Pinned Messages & Mani$oft Shared Pin Controls
+test("Shared E2EE Pinned Messages: participant-synced pins, announcement-lock admin enforcement, DM isolation, and platform config bounds", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("manisoft_owner_uid", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(3000);
+
+  const dmId = `dm_${ALICE_UID}_${BOB_UID}_pins`;
+  const groupId = "grp_pins_governance";
+
+  const makePin = (msgId, pinnedByUid = ALICE_UID, pinnedByName = "Alice") => ({
+    messageId: msgId,
+    senderName: "Alice",
+    pinnedByUid,
+    pinnedByName,
+    ciphertext: "ZW5jcnlwdGVkX3NoYXJlZF9waW4=",
+    iv: "MTIzNDU2Nzg5MDEy",
+    pinnedAtMs: Date.now() - 5000,
+    expiresAtMs: Date.now() + 86400000,
+  });
+
+  // Seed private DM between Alice & Bob
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(dmId).set({
+      participantUids: [ALICE_UID, BOB_UID],
+      creatorUid: ALICE_UID,
+      peerUid: BOB_UID,
+      creatorName: "Alice",
+      peerName: "Bob",
+      creatorPublicKey: SAMPLE_PUBKEY,
+      peerPublicKey: SAMPLE_PUBKEY,
+      chatType: "direct",
+      disappearingSeconds: 0,
+      lastCiphertext: "",
+      lastIv: "",
+      lastMessageType: "none",
+      lastSenderUid: "",
+      lastMessageAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Both DM participants (Alice & Bob) can pin/unpin E2EE messages
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(dmId).update({
+      pinnedMessages: [makePin("m_1")],
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc(dmId).update({
+      pinnedMessages: [makePin("m_1"), makePin("m_2", BOB_UID, "Bob")],
+      updatedAt: pastDate(1900),
+    })
+  );
+
+  // More than 5 pins rejected server-side
+  await assertFails(
+    aliceDb.collection("chats").doc(dmId).update({
+      pinnedMessages: [
+        makePin("m_1"),
+        makePin("m_2"),
+        makePin("m_3"),
+        makePin("m_4"),
+        makePin("m_5"),
+        makePin("m_6"),
+      ],
+      updatedAt: pastDate(1800),
+    })
+  );
+
+  // Outsider Eve AND Mani$oft Owner Admin CANNOT modify private DM pins
+  await assertFails(
+    eveDb.collection("chats").doc(dmId).update({
+      pinnedMessages: [],
+      updatedAt: pastDate(1700),
+    })
+  );
+  await assertFails(
+    adminDb.collection("chats").doc(dmId).update({
+      pinnedMessages: [],
+      updatedAt: pastDate(1600),
+    })
+  );
+
+  // Seed announcement-locked Group (Alice = admin, Bob = regular member)
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(groupId).set({
+      participantUids: [ALICE_UID, BOB_UID],
+      creatorUid: ALICE_UID,
+      peerUid: groupId,
+      creatorName: "Alice",
+      peerName: "Pin Squad",
+      creatorPublicKey: SAMPLE_PUBKEY,
+      peerPublicKey: SAMPLE_PUBKEY,
+      chatType: "group",
+      groupName: "Pin Squad",
+      groupColor: 1,
+      adminUids: [ALICE_UID],
+      adminOnlyPosting: true,
+      groupSlowModeSeconds: 0,
+      encryptedGroupKeys: {},
+      pinnedMessages: [],
+      disappearingSeconds: 0,
+      lastCiphertext: "",
+      lastIv: "",
+      lastMessageType: "none",
+      lastSenderUid: "",
+      lastMessageAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Regular member Bob is BLOCKED from pinning in an announcement-locked group; Group Admin Alice SUCCEEDS
+  await assertFails(
+    bobDb.collection("chats").doc(groupId).update({
+      pinnedMessages: [makePin("g_1", BOB_UID, "Bob")],
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(groupId).update({
+      pinnedMessages: [makePin("g_1", ALICE_UID, "Alice")],
+      updatedAt: pastDate(1400),
+    })
+  );
+
+  // Mani$oft Owner Admin configures allowSharedPins & maxPinnedMessagesPerChat (1/3/5 only)
+  await assertSucceeds(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Shared E2EE Pins Active",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      allowSharedPins: true,
+      maxPinnedMessagesPerChat: 5,
+      maintenanceMode: false,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Invalid Pin Cap",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      allowSharedPins: true,
+      maxPinnedMessagesPerChat: 9,
+      maintenanceMode: false,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: pastDate(900),
+    })
+  );
+});
+
+// 16. Smart Expiring & Seat-Capped Group Invite Passes + Atomic Self-Join + Mani$oft Governance
+test("Group Invite Passes: zero-enumeration exact GET, admin mint/revoke, atomic self-join, expired/capped blocks, and owner controls", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const carolDb = testEnv.authenticatedContext("carol_uid").firestore();
+  const adminDb = testEnv.authenticatedContext("manisoft_owner_uid", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(3000);
+  const groupId = "grp_invite_pass_test";
+  const activeCode = "AB23CD45";
+  const cappedCode = "EF67GH89";
+  const expiredCode = "JK23MN45";
+
+  // Seed E2EE Group with Alice as admin and Bob as regular member
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(groupId).set({
+      participantUids: [ALICE_UID, BOB_UID],
+      creatorUid: ALICE_UID,
+      peerUid: groupId,
+      creatorName: "Alice",
+      peerName: "Elzi Builders",
+      creatorPublicKey: SAMPLE_PUBKEY,
+      peerPublicKey: SAMPLE_PUBKEY,
+      chatType: "group",
+      groupName: "Elzi Builders",
+      groupColor: 2,
+      groupDescription: "Zero-knowledge engineering group",
+      adminUids: [ALICE_UID],
+      adminOnlyPosting: false,
+      groupSlowModeSeconds: 0,
+      encryptedGroupKeys: {},
+      pinnedMessages: [],
+      inviteCode: "",
+      disappearingSeconds: 0,
+      lastCiphertext: "",
+      lastIv: "",
+      lastMessageType: "none",
+      lastSenderUid: "",
+      lastMessageAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Outsider Eve CANNOT self-join a group that has NO active invite pass
+  await assertFails(
+    eveDb.collection("chats").doc(groupId).update({
+      participantUids: [ALICE_UID, BOB_UID, EVE_UID],
+      updatedAt: pastDate(2500),
+    })
+  );
+
+  // Regular member Bob CANNOT mint a Group Invite Pass
+  await assertFails(
+    bobDb.collection("group_invites").doc(activeCode).set({
+      chatId: groupId,
+      groupName: "Elzi Builders",
+      groupColor: 2,
+      groupDescription: "Zero-knowledge engineering group",
+      createdByUid: BOB_UID,
+      createdByName: "Bob",
+      memberCount: 2,
+      usesCount: 0,
+      maxUses: 5,
+      expiresAtMs: Date.now() + 86400000,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Group Admin Alice mints an active invite pass and links it to chats/{groupId} in an atomic WriteBatch
+  const mintBatch = aliceDb.batch();
+  mintBatch.set(aliceDb.collection("group_invites").doc(activeCode), {
+    chatId: groupId,
+    groupName: "Elzi Builders",
+    groupColor: 2,
+    groupDescription: "Zero-knowledge engineering group",
+    createdByUid: ALICE_UID,
+    createdByName: "Alice",
+    memberCount: 2,
+    usesCount: 0,
+    maxUses: 5,
+    expiresAtMs: Date.now() + 86400000,
+    active: true,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  mintBatch.update(aliceDb.collection("chats").doc(groupId), {
+    inviteCode: activeCode,
+    updatedAt: pastDate(2000),
+  });
+  await assertSucceeds(mintBatch.commit());
+
+  // Zero-enumeration: Eve CAN exact-GET the invite code she was given, but CANNOT list /group_invites
+  await assertSucceeds(eveDb.collection("group_invites").doc(activeCode).get());
+  await assertFails(eveDb.collection("group_invites").get());
+  // Mani$oft Owner Admin CAN list /group_invites for governance oversight
+  await assertSucceeds(adminDb.collection("group_invites").get());
+
+  // Eve CANNOT increment usesCount alone without actually joining the group
+  await assertFails(
+    eveDb.collection("group_invites").doc(activeCode).update({
+      usesCount: 1,
+      memberCount: 3,
+      updatedAt: pastDate(1800),
+    })
+  );
+
+  // Eve atomically joins the group via active invite pass (WriteBatch: chats.participantUids + group_invites.usesCount/memberCount)
+  const joinBatch = eveDb.batch();
+  joinBatch.update(eveDb.collection("chats").doc(groupId), {
+    participantUids: [ALICE_UID, BOB_UID, EVE_UID],
+    updatedAt: pastDate(1500),
+  });
+  joinBatch.update(eveDb.collection("group_invites").doc(activeCode), {
+    usesCount: 1,
+    memberCount: 3,
+    updatedAt: pastDate(1500),
+  });
+  await assertSucceeds(joinBatch.commit());
+
+  // Mani$oft Owner Admin revokes the invite pass and clears chats.inviteCode
+  await assertSucceeds(
+    adminDb.collection("group_invites").doc(activeCode).update({
+      active: false,
+      updatedAt: pastDate(1200),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("chats").doc(groupId).update({
+      inviteCode: "",
+      updatedAt: pastDate(1200),
+    })
+  );
+
+  // Carol is BLOCKED from joining after revocation
+  const blockedJoin = carolDb.batch();
+  blockedJoin.update(carolDb.collection("chats").doc(groupId), {
+    participantUids: [ALICE_UID, BOB_UID, EVE_UID, "carol_uid"],
+    updatedAt: pastDate(1000),
+  });
+  blockedJoin.update(carolDb.collection("group_invites").doc(activeCode), {
+    usesCount: 2,
+    memberCount: 4,
+    updatedAt: pastDate(1000),
+  });
+  await assertFails(blockedJoin.commit());
+
+  // Seed an expired invite pass & link it — Carol MUST be blocked from joining
+  const expiredBatch = aliceDb.batch();
+  expiredBatch.set(aliceDb.collection("group_invites").doc(expiredCode), {
+    chatId: groupId,
+    groupName: "Elzi Builders",
+    groupColor: 2,
+    groupDescription: "Expired pass",
+    createdByUid: ALICE_UID,
+    createdByName: "Alice",
+    memberCount: 3,
+    usesCount: 0,
+    maxUses: 5,
+    expiresAtMs: Date.now() - 60000,
+    active: true,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  expiredBatch.update(aliceDb.collection("chats").doc(groupId), {
+    inviteCode: expiredCode,
+    updatedAt: pastDate(900),
+  });
+  await assertSucceeds(expiredBatch.commit());
+
+  const expiredJoin = carolDb.batch();
+  expiredJoin.update(carolDb.collection("chats").doc(groupId), {
+    participantUids: [ALICE_UID, BOB_UID, EVE_UID, "carol_uid"],
+    updatedAt: pastDate(800),
+  });
+  expiredJoin.update(carolDb.collection("group_invites").doc(expiredCode), {
+    usesCount: 1,
+    memberCount: 4,
+    updatedAt: pastDate(800),
+  });
+  await assertFails(expiredJoin.commit());
+
+  // Invalid maxUses value (e.g. 99) is rejected server-side
+  await assertFails(
+    aliceDb.collection("group_invites").doc(cappedCode).set({
+      chatId: groupId,
+      groupName: "Elzi Builders",
+      groupColor: 2,
+      groupDescription: "Invalid cap",
+      createdByUid: ALICE_UID,
+      createdByName: "Alice",
+      memberCount: 3,
+      usesCount: 0,
+      maxUses: 99,
+      expiresAtMs: 0,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Mani$oft Owner Admin can toggle allowGroupInvites in platform_config
+  await assertSucceeds(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Group Invite Passes Ready",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      allowGroupInvites: false,
+      maintenanceMode: false,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+// 17. Privacy-First Verified Broadcast Channels & Mani$oft Channel Governance (/channels/{channelId})
+test("BroadcastChannels: blocks self-verification forgery, isolates follow/unfollow, allows owner posts & follower reactions, and enforces Mani$oft governance", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("manisoft_owner_uid", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(3000);
+  const channelId = "ch_tech_pulse_01";
+  const postId = "post_launch_01";
+
+  // Unauthenticated cannot read or write channels
+  await assertFails(unauthDb.collection("channels").get());
+
+  // Regular user Alice CANNOT forge verified=true or official=true on channel creation
+  await assertFails(
+    aliceDb.collection("channels").doc(channelId).set({
+      name: "Fake Official",
+      handle: "fake_official",
+      description: "Trying to spoof verified badge",
+      category: "Official",
+      accentColor: 1,
+      ownerUid: ALICE_UID,
+      ownerName: "Alice",
+      verified: true,
+      official: false,
+      suspended: false,
+      followerUids: [ALICE_UID],
+      pinnedPostId: null,
+      pinnedPostPreview: null,
+      lastPostPreview: "",
+      postCount: 0,
+      lastPostAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Regular user Alice CAN create an unverified community channel
+  await assertSucceeds(
+    aliceDb.collection("channels").doc(channelId).set({
+      name: "Tech Pulse",
+      handle: "tech_pulse",
+      description: "Daily engineering notes",
+      category: "Tech",
+      accentColor: 2,
+      ownerUid: ALICE_UID,
+      ownerName: "Alice",
+      verified: false,
+      official: false,
+      suspended: false,
+      followerUids: [ALICE_UID],
+      pinnedPostId: null,
+      pinnedPostPreview: null,
+      lastPostPreview: "",
+      postCount: 0,
+      lastPostAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob can read channels and atomically follow himself ONLY
+  await assertSucceeds(bobDb.collection("channels").doc(channelId).get());
+  await assertSucceeds(
+    bobDb.collection("channels").doc(channelId).update({
+      followerUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastDate(2500),
+    })
+  );
+
+  // Eve CANNOT remove Bob or add Bob/Alice arbitrarily — only herself
+  await assertFails(
+    eveDb.collection("channels").doc(channelId).update({
+      followerUids: [ALICE_UID, EVE_UID],
+      updatedAt: pastDate(2400),
+    })
+  );
+  // Bob CANNOT verify his own or Alice's channel
+  await assertFails(
+    bobDb.collection("channels").doc(channelId).update({
+      verified: true,
+      updatedAt: pastDate(2300),
+    })
+  );
+  // Bob CANNOT publish a post in Alice's channel
+  await assertFails(
+    bobDb.collection("channels").doc(channelId).collection("posts").doc("spoof_post").set({
+      channelId,
+      authorUid: BOB_UID,
+      authorName: "Bob",
+      text: "Unauthorized broadcast!",
+      imageBase64: null,
+      reactions: {},
+      viewerUids: [BOB_UID],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice atomically publishes a broadcast post + updates channel preview/postCount
+  const pubBatch = aliceDb.batch();
+  pubBatch.set(aliceDb.collection("channels").doc(channelId).collection("posts").doc(postId), {
+    channelId,
+    authorUid: ALICE_UID,
+    authorName: "Alice",
+    text: "Welcome to Tech Pulse on Elzi!",
+    imageBase64: null,
+    reactions: {},
+    viewerUids: [ALICE_UID],
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  pubBatch.update(aliceDb.collection("channels").doc(channelId), {
+    lastPostPreview: "Welcome to Tech Pulse on Elzi!",
+    lastPostAt: pastDate(2100),
+    postCount: 1,
+    updatedAt: pastDate(2100),
+  });
+  await assertSucceeds(pubBatch.commit());
+
+  // Alice pins the post on her channel
+  await assertSucceeds(
+    aliceDb.collection("channels").doc(channelId).update({
+      pinnedPostId: postId,
+      pinnedPostPreview: "Welcome to Tech Pulse on Elzi!",
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Follower Bob can react and record a view on Alice's post, but CANNOT alter post text or delete it
+  await assertSucceeds(
+    bobDb.collection("channels").doc(channelId).collection("posts").doc(postId).update({
+      reactions: { [BOB_UID]: "🔥" },
+      updatedAt: pastDate(1900),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("channels").doc(channelId).collection("posts").doc(postId).update({
+      viewerUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastDate(1800),
+    })
+  );
+  await assertFails(
+    bobDb.collection("channels").doc(channelId).collection("posts").doc(postId).update({
+      text: "Tampered post text",
+      updatedAt: pastDate(1700),
+    })
+  );
+  await assertFails(
+    bobDb.collection("channels").doc(channelId).collection("posts").doc(postId).delete()
+  );
+
+  // Bob can cleanly unfollow himself
+  await assertSucceeds(
+    bobDb.collection("channels").doc(channelId).update({
+      followerUids: [ALICE_UID],
+      updatedAt: pastDate(1600),
+    })
+  );
+
+  // Mani$oft Owner Admin can verify and later suspend Alice's channel
+  await assertSucceeds(
+    adminDb.collection("channels").doc(channelId).update({
+      verified: true,
+      suspended: false,
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("channels").doc(channelId).update({
+      verified: true,
+      suspended: true,
+      updatedAt: pastDate(1400),
+    })
+  );
+
+  // Once suspended, Alice is BLOCKED from publishing new posts
+  await assertFails(
+    aliceDb.collection("channels").doc(channelId).collection("posts").doc("blocked_post").set({
+      channelId,
+      authorUid: ALICE_UID,
+      authorName: "Alice",
+      text: "Should be blocked while suspended",
+      imageBase64: null,
+      reactions: {},
+      viewerUids: [ALICE_UID],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Mani$oft Owner Admin CAN launch an Official Verified Channel and toggle allowChannels globally
+  await assertSucceeds(
+    adminDb.collection("channels").doc("ch_elzi_official").set({
+      name: "Elzi Official",
+      handle: "elzi_official",
+      description: "Verified releases & security advisories.",
+      category: "Official",
+      accentColor: 0,
+      ownerUid: "manisoft_owner_uid",
+      ownerName: "ELZI| • |MANI$OFT",
+      verified: true,
+      official: true,
+      suspended: false,
+      followerUids: ["manisoft_owner_uid"],
+      pinnedPostId: null,
+      pinnedPostPreview: null,
+      lastPostPreview: "",
+      postCount: 0,
+      lastPostAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Elzi v2.3 Channels Live",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowCalls: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      allowGroupInvites: true,
+      allowChannels: true,
+      maintenanceMode: false,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Mani$oft Owner Admin can delete a moderated channel
+  await assertSucceeds(adminDb.collection("channels").doc(channelId).delete());
+});
+
+test("18. Expiring Zero-Enumeration E2EE Call Invite Links (/call_invites/{code}) enforce exact-code get, anti-enumeration list, safe redemption, expiry, and Mani$oft governance", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("manisoft_owner_uid", {
+    email: "manifestsubeno@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(2000);
+  const code = "CALL7K9M";
+  const futureExpiryMs = Date.now() + 24 * 3600 * 1000;
+
+  // Unauthenticated access denied
+  await assertFails(unauthDb.collection("call_invites").doc(code).get());
+  await assertFails(unauthDb.collection("call_invites").get());
+
+  // Invalid code format rejected on create
+  await assertFails(
+    aliceDb.collection("call_invites").doc("bad-code").set({
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      hostColor: 1,
+      callType: "video",
+      topic: "Design Sync",
+      usesCount: 0,
+      expiresAtMs: futureExpiryMs,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice creates a valid active E2EE Video Call Invite Link
+  await assertSucceeds(
+    aliceDb.collection("call_invites").doc(code).set({
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      hostColor: 1,
+      callType: "video",
+      topic: "Design Sync",
+      usesCount: 0,
+      expiresAtMs: futureExpiryMs,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob CAN exact-get the link by code to preview host/topic/type
+  await assertSucceeds(bobDb.collection("call_invites").doc(code).get());
+
+  // Zero-enumeration: Bob CANNOT list /call_invites globally or query Alice's links
+  await assertFails(bobDb.collection("call_invites").get());
+  await assertFails(
+    bobDb.collection("call_invites").where("hostUid", "==", ALICE_UID).get()
+  );
+
+  // Alice CAN list her own call links, and Mani$oft Admin CAN list all call links
+  await assertSucceeds(
+    aliceDb.collection("call_invites").where("hostUid", "==", ALICE_UID).get()
+  );
+  await assertSucceeds(adminDb.collection("call_invites").get());
+
+  // Alice CANNOT self-redeem her own call link
+  await assertFails(
+    aliceDb.collection("call_invites").doc(code).update({
+      usesCount: 1,
+      updatedAt: pastDate(1900),
+    })
+  );
+
+  // Bob CAN redeem the active call link (usesCount 0 -> 1)
+  await assertSucceeds(
+    bobDb.collection("call_invites").doc(code).update({
+      usesCount: 1,
+      updatedAt: pastDate(1800),
+    })
+  );
+
+  // Bob CANNOT jump usesCount by >1 or tamper with topic/active/hostUid
+  await assertFails(
+    bobDb.collection("call_invites").doc(code).update({
+      usesCount: 5,
+      updatedAt: pastDate(1700),
+    })
+  );
+  await assertFails(
+    bobDb.collection("call_invites").doc(code).update({
+      active: false,
+      updatedAt: pastDate(1700),
+    })
+  );
+  await assertFails(
+    bobDb.collection("call_invites").doc(code).update({
+      topic: "Hijacked",
+      updatedAt: pastDate(1700),
+    })
+  );
+
+  // Expired link cannot be redeemed
+  const expiredCode = "EXPD9K2P";
+  await assertSucceeds(
+    aliceDb.collection("call_invites").doc(expiredCode).set({
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      hostColor: 1,
+      callType: "voice",
+      topic: "Old Standup",
+      usesCount: 0,
+      expiresAtMs: Date.now() - 60_000,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    bobDb.collection("call_invites").doc(expiredCode).update({
+      usesCount: 1,
+      updatedAt: pastDate(1600),
+    })
+  );
+
+  // Mani$oft Owner Admin revokes Alice's active call link; Eve is then blocked from redeeming
+  await assertSucceeds(
+    adminDb.collection("call_invites").doc(code).update({
+      active: false,
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertFails(
+    eveDb.collection("call_invites").doc(code).update({
+      usesCount: 2,
+      updatedAt: pastDate(1400),
+    })
+  );
+
+  // Mani$oft Owner Admin toggles allowCallLinks globally in /platform_config/global
+  await assertSucceeds(
+    adminDb.collection("platform_config").doc("global").set({
+      bannerText: "Elzi v2.4 Call Links Live",
+      bannerSeverity: "info",
+      allowStories: true,
+      allowCalls: true,
+      allowVideoCalls: true,
+      allowCallLinks: true,
+      allowBurnMessages: true,
+      allowBroadcasts: true,
+      allowGroupInvites: true,
+      allowChannels: true,
+      maintenanceMode: false,
+      updatedBy: "ELZI| • |MANI$OFT",
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Host or Mani$oft Admin can delete a call invite; Eve cannot
+  await assertFails(eveDb.collection("call_invites").doc(code).delete());
+  await assertSucceeds(adminDb.collection("call_invites").doc(code).delete());
+});
+
+
 
 
 

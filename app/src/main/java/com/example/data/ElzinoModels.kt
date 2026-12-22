@@ -138,6 +138,8 @@ data class ChatThread(
     val adminOnlyPosting: Boolean? = null,
     val groupSlowModeSeconds: Long? = null,
     val encryptedGroupKeys: Map<String, String>? = null,
+    val pinnedMessages: List<SharedPinnedMessage>? = null,
+    val inviteCode: String? = null,
     val disappearingSeconds: Long = 0L,
     val typingUid: String? = null,
     val typingName: String? = null,
@@ -169,9 +171,133 @@ data class ChatThread(
     @get:Exclude
     val effectiveGroupSlowModeSeconds: Long get() = if (chatType == "group") (groupSlowModeSeconds ?: 0L) else 0L
 
+    @get:Exclude
+    val activeSharedPinsCount: Int
+        get() {
+            val now = System.currentTimeMillis()
+            return pinnedMessages.orEmpty().count { pin ->
+                pin.messageId.isNotBlank() && (pin.expiresAtMs <= 0L || pin.expiresAtMs > now)
+            }
+        }
+
+    @get:Exclude
+    val hasActiveInviteCode: Boolean get() = !inviteCode.isNullOrBlank()
+
     fun isUserGroupAdmin(uid: String): Boolean =
         chatType == "group" && uid.isNotBlank() && (uid == creatorUid || uid in effectiveAdminUids)
 }
+
+private val INVITE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+private val INVITE_CODE_REGEX = Regex("^[A-Z0-9]{8}$")
+
+fun normalizeGroupInviteCode(raw: String): String {
+    val cleaned = raw.trim().uppercase()
+        .removePrefix("ELZI-")
+        .removePrefix("ELZI")
+        .replace(Regex("[^A-Z0-9]"), "")
+    return cleaned.take(8)
+}
+
+fun isValidGroupInviteCode(code: String): Boolean = INVITE_CODE_REGEX.matches(code)
+
+fun formatGroupInviteCode(rawCode: String): String {
+    val norm = normalizeGroupInviteCode(rawCode)
+    return if (norm.length == 8) "ELZI-${norm.substring(0, 4)}-${norm.substring(4, 8)}" else rawCode.trim().uppercase()
+}
+
+fun generateGroupInviteCode(random: java.security.SecureRandom = java.security.SecureRandom()): String {
+    val sb = StringBuilder(8)
+    repeat(8) {
+        sb.append(INVITE_CODE_ALPHABET[random.nextInt(INVITE_CODE_ALPHABET.length)])
+    }
+    return sb.toString()
+}
+
+/**
+ * Computes the index of the first unread incoming message in a chronologically sorted message list
+ * using the read cursor captured when the user entered the chat.
+ * Returns null if there are no unread incoming messages.
+ */
+fun computeUnreadDividerPosition(
+    messages: List<DecryptedMessage>,
+    currentUserId: String,
+    initialReadCursorMs: Long,
+): Pair<Int, Int>? {
+    if (initialReadCursorMs <= 0L || messages.isEmpty()) return null
+    val firstUnreadIdx = messages.indexOfFirst { msg ->
+        msg.senderUid != currentUserId &&
+            !msg.deleted &&
+            !msg.pendingSync &&
+            msg.createdAtMs > initialReadCursorMs
+    }
+    if (firstUnreadIdx < 0) return null
+    val unreadCount = messages.subList(firstUnreadIdx, messages.size).count { msg ->
+        msg.senderUid != currentUserId && !msg.deleted && !msg.pendingSync
+    }
+    return if (unreadCount > 0) firstUnreadIdx to unreadCount else null
+}
+
+@Keep
+@IgnoreExtraProperties
+data class GroupInvite(
+    @DocumentId val code: String = "",
+    val chatId: String = "",
+    val groupName: String = "",
+    val groupColor: Long = 0L,
+    val groupDescription: String = "",
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val memberCount: Long = 1L,
+    val usesCount: Long = 0L,
+    val maxUses: Long = 0L, // 0 = Unlimited, or 5, 15, 20
+    val expiresAtMs: Long = 0L, // 0 = Never, >0 = epoch ms
+    val active: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    @get:Exclude
+    val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: 0L
+
+    @get:Exclude
+    val formattedCode: String get() = formatGroupInviteCode(code)
+
+    @get:Exclude
+    val remainingSeats: Long?
+        get() = if (maxUses <= 0L) null else (maxUses - usesCount).coerceAtLeast(0L)
+
+    fun isExpiredAt(nowMs: Long = System.currentTimeMillis()): Boolean =
+        expiresAtMs > 0L && expiresAtMs <= nowMs
+
+    @get:Exclude
+    val isSeatCapReached: Boolean get() = maxUses > 0L && usesCount >= maxUses
+
+    fun isUsableAt(nowMs: Long = System.currentTimeMillis()): Boolean =
+        active && !isExpiredAt(nowMs) && !isSeatCapReached
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SharedPinnedMessage(
+    val messageId: String = "",
+    val senderName: String = "",
+    val pinnedByUid: String = "",
+    val pinnedByName: String = "",
+    val ciphertext: String = "",
+    val iv: String = "",
+    val pinnedAtMs: Long = 0L,
+    val expiresAtMs: Long = 0L, // 0L = Forever; >0L = epoch ms expiry
+)
+
+data class DecryptedPinnedMessage(
+    val messageId: String,
+    val senderName: String,
+    val pinnedByUid: String,
+    val pinnedByName: String,
+    val snippet: String,
+    val pinnedAtMs: Long,
+    val expiresAtMs: Long,
+    val isShared: Boolean = true,
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -500,6 +626,11 @@ data class PlatformConfig(
     val allowMediaUploads: Boolean = true,
     val allowVideoMessages: Boolean = true,
     val maxVideoMessageSeconds: Long = 30L,
+    val allowSharedPins: Boolean = true,
+    val maxPinnedMessagesPerChat: Long = 3L,
+    val allowGroupInvites: Boolean = true,
+    val allowChannels: Boolean = true,
+    val allowCallLinks: Boolean = true,
     val allowContactDiscovery: Boolean = true,
     val enforceAntiSpamShield: Boolean = false,
     val maintenanceMode: Boolean = false,
@@ -551,6 +682,13 @@ data class PlatformConfig(
         get() = when (maxVideoMessageSeconds) {
             15L, 30L, 60L -> maxVideoMessageSeconds
             else -> 30L
+        }
+
+    @get:Exclude
+    val effectiveMaxPinnedMessages: Int
+        get() = when (maxPinnedMessagesPerChat) {
+            1L, 3L, 5L -> maxPinnedMessagesPerChat.toInt()
+            else -> 3
         }
 }
 
@@ -620,3 +758,144 @@ data class VaultStats(
     val totalCalls: Int,
     val totalStarred: Int,
 )
+
+val CHANNEL_CATEGORIES = listOf("Official", "Tech", "News", "Community", "Entertainment")
+
+val CHANNEL_REACTION_EMOJIS = listOf("🔥", "❤️", "👏", "😂", "😮")
+
+fun normalizeChannelHandle(raw: String): String {
+    return raw.trim()
+        .removePrefix("@")
+        .lowercase()
+        .replace(Regex("[^a-z0-9_]"), "_")
+        .replace(Regex("_+"), "_")
+        .trim('_')
+        .take(32)
+}
+
+fun isValidChannelHandle(handle: String): Boolean {
+    return handle.length in 3..32 && handle.matches(Regex("^[a-z0-9_]{3,32}$"))
+}
+
+@Keep
+@IgnoreExtraProperties
+data class BroadcastChannel(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val handle: String = "",
+    val description: String = "",
+    val category: String = "Community",
+    val accentColor: Long = 0L,
+    val ownerUid: String = "",
+    val ownerName: String = "",
+    val verified: Boolean = false,
+    val official: Boolean = false,
+    val suspended: Boolean = false,
+    val followerUids: List<String> = emptyList(),
+    val pinnedPostId: String? = null,
+    val pinnedPostPreview: String? = null,
+    val lastPostPreview: String = "",
+    val postCount: Long = 0L,
+    @ServerTimestamp val lastPostAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    @get:Exclude
+    val followerCount: Int get() = followerUids.size
+
+    @get:Exclude
+    val lastActivityMs: Long
+        get() = (lastPostAt ?: updatedAt ?: createdAt)?.toDate()?.time ?: System.currentTimeMillis()
+
+    @get:Exclude
+    val formattedHandle: String get() = "@${handle.removePrefix("@")}"
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ChannelPost(
+    @DocumentId val id: String = "",
+    val channelId: String = "",
+    val authorUid: String = "",
+    val authorName: String = "",
+    val text: String = "",
+    val imageBase64: String? = null,
+    val reactions: Map<String, String>? = null,
+    val viewerUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    @get:Exclude
+    val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
+
+    @get:Exclude
+    val reactionCounts: Map<String, Int>
+        get() = reactions.orEmpty().values
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+
+    @get:Exclude
+    val totalReactions: Int get() = reactions?.size ?: 0
+
+    @get:Exclude
+    val viewCount: Int get() = viewerUids.size
+}
+
+private const val CALL_INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+fun generateCallInviteCode(): String {
+    val rnd = java.security.SecureRandom()
+    return buildString(8) {
+        repeat(8) { append(CALL_INVITE_ALPHABET[rnd.nextInt(CALL_INVITE_ALPHABET.length)]) }
+    }
+}
+
+fun normalizeCallInviteCode(raw: String): String {
+    val cleaned = raw.trim().uppercase()
+        .removePrefix("ELZI-CALL-")
+        .removePrefix("ELZI CALL ")
+        .removePrefix("CALL-")
+        .removePrefix("CALL ")
+        .replace(Regex("[^A-Z0-9]"), "")
+    return cleaned.take(8)
+}
+
+fun isValidCallInviteCode(code: String): Boolean {
+    return code.length == 8 && code.matches(Regex("^[A-Z0-9]{8}$"))
+}
+
+fun formatCallInviteCode(code: String): String {
+    val norm = normalizeCallInviteCode(code)
+    return if (norm.length == 8) "CALL-${norm.substring(0, 4)}-${norm.substring(4)}" else norm
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CallInvite(
+    @DocumentId val code: String = "",
+    val hostUid: String = "",
+    val hostName: String = "",
+    val hostColor: Long = 0L,
+    val callType: String = "voice", // "voice" or "video"
+    val topic: String = "",
+    val usesCount: Long = 0L,
+    val expiresAtMs: Long = 0L, // 0 = no expiry; otherwise epoch ms
+    val active: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    @get:Exclude
+    val formattedCode: String get() = formatCallInviteCode(code)
+
+    @get:Exclude
+    val createdAtMs: Long get() = (createdAt ?: updatedAt)?.toDate()?.time ?: System.currentTimeMillis()
+
+    fun isExpiredAt(nowMs: Long = System.currentTimeMillis()): Boolean {
+        return expiresAtMs > 0L && nowMs >= expiresAtMs
+    }
+
+    fun isUsableAt(nowMs: Long = System.currentTimeMillis()): Boolean {
+        return active && !isExpiredAt(nowMs)
+    }
+}

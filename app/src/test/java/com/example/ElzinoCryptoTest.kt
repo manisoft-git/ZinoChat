@@ -1255,6 +1255,41 @@ class ElziCryptoTest {
                 chatType = "group",
                 adminOnlyPosting = true,
                 groupSlowModeSeconds = 15L,
+                inviteCode = "AB23CD45",
+                pinnedMessages = listOf(
+                    com.example.data.SharedPinnedMessage(
+                        messageId = "msg_pin_1",
+                        senderName = "Alice",
+                        pinnedByUid = "u1",
+                        pinnedByName = "Alice",
+                        ciphertext = "ZW5jcnlwdGVkX3Bpbg==",
+                        iv = "MTIzNDU2Nzg5MDEy",
+                        pinnedAtMs = 1_700_000_000_000L,
+                        expiresAtMs = 0L,
+                    )
+                ),
+            ),
+            com.example.data.GroupInvite(
+                code = "AB23CD45",
+                chatId = "grp_1",
+                groupName = "Elzi Builders",
+                groupColor = 2L,
+                groupDescription = "Private E2EE group",
+                createdByUid = "u1",
+                createdByName = "Alice",
+                memberCount = 4L,
+                usesCount = 1L,
+                maxUses = 15L,
+                expiresAtMs = 1_800_000_000_000L,
+                active = true,
+            ),
+            com.example.data.SharedPinnedMessage(
+                messageId = "msg_pin_2",
+                senderName = "Bob",
+                pinnedByUid = "u2",
+                pinnedByName = "Bob",
+                ciphertext = "ZW5jcnlwdGVkX3Bpbg==",
+                iv = "MTIzNDU2Nzg5MDEy",
             ),
             com.example.data.EncryptedMessage(
                 messageType = "video",
@@ -1296,8 +1331,51 @@ class ElziCryptoTest {
                 enforceAntiSpamShield = true,
                 allowVideoStories = true,
                 maxVideoStorySeconds = 60L,
+                allowCallLinks = true,
                 allowVideoMessages = true,
                 maxVideoMessageSeconds = 60L,
+                allowGroupInvites = true,
+                allowChannels = true,
+                allowSharedPins = true,
+                maxPinnedMessagesPerChat = 5L,
+            ),
+            com.example.data.CallInvite(
+                code = "CALL7K9M",
+                hostUid = "u1",
+                hostName = "Alice",
+                hostColor = 2L,
+                callType = "video",
+                topic = "Weekly Sync",
+                usesCount = 1L,
+                expiresAtMs = 1_800_000_000_000L,
+                active = true,
+            ),
+            com.example.data.BroadcastChannel(
+                id = "ch_official_1",
+                name = "Elzi Official Updates",
+                handle = "elzi_official",
+                description = "Verified product releases from ELZI| • |MANI\$OFT",
+                category = "Official",
+                accentColor = 1L,
+                ownerUid = "owner_1",
+                ownerName = OFFICIAL_ADMIN_SENDER,
+                verified = true,
+                official = true,
+                suspended = false,
+                followerUids = listOf("owner_1", "u2"),
+                pinnedPostId = "post_1",
+                pinnedPostPreview = "Elzi v2.3 is live!",
+                lastPostPreview = "Elzi v2.3 is live!",
+                postCount = 1L,
+            ),
+            com.example.data.ChannelPost(
+                id = "post_1",
+                channelId = "ch_official_1",
+                authorUid = "owner_1",
+                authorName = OFFICIAL_ADMIN_SENDER,
+                text = "Elzi v2.3 Broadcast Channels are live!",
+                reactions = mapOf("u2" to "🔥", "u3" to "❤️"),
+                viewerUids = listOf("owner_1", "u2", "u3"),
             ),
             AdminAuditEvent(),
         )
@@ -1515,10 +1593,318 @@ class ElziCryptoTest {
         }
         assertNull(phoneB.decryptBytes(tampered, encryptedChunks[1].ivBase64, keyB))
 
-        // PlatformConfig effectiveMaxVideoMessageSeconds & BuildConfig versionCode >= 2
+        // PlatformConfig effectiveMaxVideoMessageSeconds & BuildConfig versionCode >= 3
         assertEquals(30L, PlatformConfig(maxVideoMessageSeconds = 77L).effectiveMaxVideoMessageSeconds)
         assertEquals(60L, PlatformConfig(maxVideoMessageSeconds = 60L).effectiveMaxVideoMessageSeconds)
         assertEquals(15L, PlatformConfig(maxVideoMessageSeconds = 15L).effectiveMaxVideoMessageSeconds)
-        assertTrue(BuildConfig.VERSION_CODE >= 2)
+        assertTrue(BuildConfig.VERSION_CODE >= 3)
+    }
+
+    @Test
+    fun `shared E2EE pinned messages, group @mentions autocomplete, expiry labels, and call audio codec work cleanly`() {
+        val phoneA = newManager()
+        val phoneB = newManager()
+        val chatId = "grp_pins_test"
+        val keyA = phoneA.deriveChatSessionKey(chatId, listOf("alice", "bob", "carol"))
+        val keyB = phoneB.deriveChatSessionKey(chatId, listOf("carol", "alice", "bob"))
+
+        // 1. Encrypt shared pin snippet on Phone A and decrypt identically on Phone B
+        val encryptedPin = phoneA.encryptText("Release meeting moved to 4 PM EST @everyone", keyA)
+        val nowMs = System.currentTimeMillis()
+        val activePin = com.example.data.SharedPinnedMessage(
+            messageId = "msg_101",
+            senderName = "Alice",
+            pinnedByUid = "alice",
+            pinnedByName = "Alice",
+            ciphertext = encryptedPin.ciphertextBase64,
+            iv = encryptedPin.ivBase64,
+            pinnedAtMs = nowMs,
+            expiresAtMs = nowMs + 7L * 24L * 3_600_000L,
+        )
+        val expiredPin = activePin.copy(
+            messageId = "msg_expired",
+            expiresAtMs = nowMs - 60_000L,
+        )
+        val thread = com.example.data.ChatThread(
+            id = chatId,
+            chatType = "group",
+            participantUids = listOf("alice", "bob", "carol"),
+            pinnedMessages = listOf(activePin, expiredPin),
+        )
+        assertEquals(1, thread.activeSharedPinsCount)
+        assertFalse(activePin.expiresAtMs in 1L..nowMs)
+        assertTrue(expiredPin.expiresAtMs in 1L..nowMs)
+        assertEquals(
+            "Release meeting moved to 4 PM EST @everyone",
+            phoneB.decryptText(activePin.ciphertext, activePin.iv, keyB),
+        )
+
+        // 2. Pin expiry labels and PlatformConfig pin cap clamping
+        assertEquals("Pinned", ElziMessageFormatter.formatPinExpiryLabel(0L, nowMs))
+        assertEquals("Expired", ElziMessageFormatter.formatPinExpiryLabel(nowMs - 1000L, nowMs))
+        assertTrue(ElziMessageFormatter.formatPinExpiryLabel(nowMs + 3L * 3_600_000L, nowMs).endsWith("h left"))
+        assertTrue(ElziMessageFormatter.formatPinExpiryLabel(nowMs + 5L * 86_400_000L, nowMs).endsWith("d left"))
+        assertEquals(3, PlatformConfig(maxPinnedMessagesPerChat = 99L).effectiveMaxPinnedMessages)
+        assertEquals(5, PlatformConfig(maxPinnedMessagesPerChat = 5L).effectiveMaxPinnedMessages)
+        assertEquals(1, PlatformConfig(maxPinnedMessagesPerChat = 1L).effectiveMaxPinnedMessages)
+
+        // 3. @Mention query extraction, application, and rich text span highlighting
+        assertEquals("ali", ElziMessageFormatter.extractActiveMentionQuery("Hey @ali"))
+        assertEquals("", ElziMessageFormatter.extractActiveMentionQuery("Check @"))
+        assertNull(ElziMessageFormatter.extractActiveMentionQuery("email@domain.com"))
+        assertNull(ElziMessageFormatter.extractActiveMentionQuery("Hello world"))
+        assertEquals(
+            "Hey @alice_dev ",
+            ElziMessageFormatter.applyMentionToDraft("Hey @ali", "alice_dev"),
+        )
+        val richMention = ElziMessageFormatter.formatRichMessageText(
+            rawText = "Ping @alice_dev and @everyone about release",
+            linkColor = Color.Blue,
+            codeBackground = Color.LightGray,
+        )
+        assertTrue(richMention.spanStyles.size >= 2)
+
+        // 4. Call audio IMA-ADPCM codec & engine crash-safety verification (empty/malformed inputs + round-trip)
+        val pcm = ShortArray(2800) { i -> ((kotlin.math.sin(i * 0.15) * 14_000.0).toInt()).toShort() }
+        val adpcm = com.example.data.ImaAdpcmCodec.encode(pcm)
+        val decodedPcm = com.example.data.ImaAdpcmCodec.decode(adpcm)
+        assertEquals(pcm.size, decodedPcm.size)
+        assertTrue(com.example.data.ImaAdpcmCodec.computeNormalizedRms(decodedPcm) > 0.1f)
+        assertEquals(0, com.example.data.ImaAdpcmCodec.decode(ByteArray(2)).size)
+        assertNull(com.example.data.CallVideoCodec.decodeJpegToBitmap(ByteArray(0)))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val callAudio = com.example.data.ElziCallAudioEngine(context)
+        callAudio.startRinging(isIncoming = false)
+        callAudio.stopRinging()
+        callAudio.stopRinging() // Idempotent stop must never double-release native ToneGenerator
+        callAudio.releaseAll()
+        assertFalse(callAudio.isConnectedAudioRunning())
+    }
+
+    @Test
+    fun `smart group invite pass codes, expiry, seat caps, and unread divider math work deterministically`() {
+        // 1. Invite code normalization, validation, formatting, and generation
+        assertEquals("A7K9P2QX", com.example.data.normalizeGroupInviteCode("elzi-a7k9-p2qx"))
+        assertEquals("A7K9P2QX", com.example.data.normalizeGroupInviteCode("  ELZI A7K9 P2QX "))
+        assertTrue(com.example.data.isValidGroupInviteCode("A7K9P2QX"))
+        assertFalse(com.example.data.isValidGroupInviteCode("SHORT"))
+        assertFalse(com.example.data.isValidGroupInviteCode("TOO_LONG_99"))
+        assertEquals("ELZI-A7K9-P2QX", com.example.data.formatGroupInviteCode("a7k9p2qx"))
+
+        val generated1 = com.example.data.generateGroupInviteCode()
+        val generated2 = com.example.data.generateGroupInviteCode()
+        assertTrue(com.example.data.isValidGroupInviteCode(generated1))
+        assertTrue(com.example.data.isValidGroupInviteCode(generated2))
+        assertNotEquals(generated1, generated2)
+
+        // 2. GroupInvite expiry, seat cap, and active usability checks
+        val nowMs = 1_750_000_000_000L
+        val activeInvite = com.example.data.GroupInvite(
+            code = "A7K9P2QX",
+            chatId = "grp_alpha",
+            groupName = "Alpha E2EE",
+            usesCount = 3L,
+            maxUses = 5L,
+            expiresAtMs = nowMs + 3_600_000L,
+            active = true,
+        )
+        assertTrue(activeInvite.isUsableAt(nowMs))
+        assertFalse(activeInvite.isExpiredAt(nowMs))
+        assertFalse(activeInvite.isSeatCapReached)
+        assertEquals(2L, activeInvite.remainingSeats)
+        assertEquals("ELZI-A7K9-P2QX", activeInvite.formattedCode)
+
+        val expiredInvite = activeInvite.copy(expiresAtMs = nowMs - 1000L)
+        assertTrue(expiredInvite.isExpiredAt(nowMs))
+        assertFalse(expiredInvite.isUsableAt(nowMs))
+
+        val exhaustedInvite = activeInvite.copy(usesCount = 5L, maxUses = 5L)
+        assertTrue(exhaustedInvite.isSeatCapReached)
+        assertEquals(0L, exhaustedInvite.remainingSeats)
+        assertFalse(exhaustedInvite.isUsableAt(nowMs))
+
+        val revokedInvite = activeInvite.copy(active = false)
+        assertFalse(revokedInvite.isUsableAt(nowMs))
+
+        val unlimitedInvite = activeInvite.copy(maxUses = 0L, expiresAtMs = 0L)
+        assertNull(unlimitedInvite.remainingSeats)
+        assertTrue(unlimitedInvite.isUsableAt(nowMs))
+
+        // 3. Inline Unread Messages Divider computation
+        fun makeDecrypted(
+            id: String,
+            senderUid: String,
+            createdAtMs: Long,
+            deleted: Boolean = false,
+            pendingSync: Boolean = false,
+        ) = com.example.data.DecryptedMessage(
+            id = id,
+            chatId = "grp_alpha",
+            senderUid = senderUid,
+            senderName = senderUid,
+            messageType = "text",
+            plaintext = "Hello",
+            decryptedMediaBytes = null,
+            mediaWidth = 0,
+            mediaHeight = 0,
+            mediaMimeType = "",
+            mediaFileName = "",
+            mediaDurationSec = 0,
+            replyToSender = null,
+            replyToSnippet = null,
+            reactions = emptyMap(),
+            edited = false,
+            forwarded = false,
+            readBy = emptyList(),
+            deleted = deleted,
+            pendingSync = pendingSync,
+            encryptedVerified = true,
+            createdAtMs = createdAtMs,
+        )
+
+        val messages = listOf(
+            makeDecrypted("m1", "bob", 1_000_000L),
+            makeDecrypted("m2", "alice", 2_000_000L), // own message skipped
+            makeDecrypted("m3", "bob", 3_000_000L),   // index 2: first unread incoming message
+            makeDecrypted("m4", "bob", 4_000_000L),   // second unread incoming message
+            makeDecrypted("m5", "bob", 5_000_000L, deleted = true), // recalled excluded
+            makeDecrypted("m6", "bob", 6_000_000L, pendingSync = true), // pending excluded
+        )
+        val divider = com.example.data.computeUnreadDividerPosition(
+            messages = messages,
+            currentUserId = "alice",
+            initialReadCursorMs = 1_500_000L,
+        )
+        assertTrue(divider != null)
+        assertEquals(2, divider!!.first) // index of m3
+        assertEquals(2, divider.second)  // m3 + m4
+
+        // When cursor is 0 (never opened), returns null to avoid noisy divider on brand-new open
+        assertNull(
+            com.example.data.computeUnreadDividerPosition(
+                messages = messages,
+                currentUserId = "alice",
+                initialReadCursorMs = 0L,
+            )
+        )
+
+        // Version check for Elzi v2.2
+        assertTrue(BuildConfig.VERSION_CODE >= 4)
+    }
+
+    @Test
+    fun `broadcast channel handles, follower counts, reactions, compact formatting, and v2_3 config work cleanly`() {
+        // 1. Handle normalization & validation
+        assertEquals("elzi_official", com.example.data.normalizeChannelHandle("  @Elzi Official!! "))
+        assertEquals("mani_oft_2026", com.example.data.normalizeChannelHandle("MANI\$OFT---2026"))
+        assertTrue(com.example.data.isValidChannelHandle("elzi_official"))
+        assertFalse(com.example.data.isValidChannelHandle("ab"))
+        assertFalse(com.example.data.isValidChannelHandle("has space"))
+        assertFalse(com.example.data.isValidChannelHandle("UPPER_CASE"))
+
+        // 2. BroadcastChannel derived fields
+        val channel = com.example.data.BroadcastChannel(
+            id = "ch_1",
+            name = "Elzi Official",
+            handle = "elzi_official",
+            category = "Official",
+            ownerUid = "owner_1",
+            verified = true,
+            official = true,
+            followerUids = listOf("owner_1", "u2", "u3", "u4"),
+        )
+        assertEquals("@elzi_official", channel.formattedHandle)
+        assertEquals(4, channel.followerCount)
+
+        // 3. ChannelPost reactions & views aggregation
+        val post = com.example.data.ChannelPost(
+            id = "post_1",
+            channelId = "ch_1",
+            authorUid = "owner_1",
+            authorName = OFFICIAL_ADMIN_SENDER,
+            text = "Welcome to Broadcast Channels!",
+            reactions = mapOf("u1" to "🔥", "u2" to "🔥", "u3" to "❤️"),
+            viewerUids = listOf("owner_1", "u1", "u2", "u3"),
+        )
+        assertEquals(4, post.viewCount)
+        assertEquals(3, post.totalReactions)
+        assertEquals(mapOf("🔥" to 2, "❤️" to 1), post.reactionCounts)
+
+        // 4. Compact count formatting & PlatformConfig default
+        assertEquals("42", com.example.ui.formatCompactCount(42))
+        assertEquals("1.5K", com.example.ui.formatCompactCount(1_500))
+        assertEquals("2.3M", com.example.ui.formatCompactCount(2_300_000))
+        assertTrue(PlatformConfig().allowChannels)
+
+        // 5. Version check for Elzi v2.3
+        assertTrue(BuildConfig.VERSION_CODE >= 5)
+    }
+
+    @Test
+    fun `verified contact cards, expiring E2EE call invite links, and v2_4 config work cleanly`() {
+        // 1. Verified E2EE Contact Card round-trip & preview formatting (zero raw phone/email PII)
+        val encoded = ElziMessageFormatter.encodeContactCard(
+            userId = "uid_maya_99",
+            displayName = "Maya | Lin",
+            handle = "@maya_lin",
+            avatarColor = 3,
+            keyFingerprint = "A1B2-C3D4-E5F6-7788",
+            statusBio = "Encrypted always",
+        )
+        val parsed = ElziMessageFormatter.parseContactCard(encoded)
+        assertTrue(parsed != null)
+        assertEquals("uid_maya_99", parsed!!.userId)
+        assertEquals("Maya   Lin", parsed.displayName)
+        assertEquals("maya_lin", parsed.handle)
+        assertEquals(3, parsed.avatarColor)
+        assertEquals("A1B2-C3D4-E5F6-7788", parsed.keyFingerprint)
+        assertEquals("Encrypted always", parsed.statusBio)
+        assertTrue(ElziMessageFormatter.formatChatListPreview(encoded).contains("Contact: Maya   Lin (@maya_lin)"))
+        assertTrue(ElziMessageFormatter.suggestQuickReplies(encoded, "text").isNotEmpty())
+        assertNull(ElziMessageFormatter.parseContactCard("Plain message"))
+
+        // 2. Call Invite code generation, normalization, validation, and display formatting
+        val generated = com.example.data.generateCallInviteCode()
+        assertEquals(8, generated.length)
+        assertTrue(com.example.data.isValidCallInviteCode(generated))
+        assertEquals("ABCD1234", com.example.data.normalizeCallInviteCode("  call-abcd-1234  "))
+        assertEquals("WXYZ5678", com.example.data.normalizeCallInviteCode("ELZI-CALL-wxyz-5678"))
+        assertEquals("CALL-ABCD-1234", com.example.data.formatCallInviteCode("abcd1234"))
+        assertFalse(com.example.data.isValidCallInviteCode("SHORT"))
+        assertFalse(com.example.data.isValidCallInviteCode("BAD-CODE"))
+
+        // 3. CallInvite expiry & usability helpers + share text
+        val nowMs = 1_750_000_000_000L
+        val activeInvite = com.example.data.CallInvite(
+            code = "ABCD1234",
+            hostUid = "u1",
+            hostName = "Alice",
+            hostColor = 1L,
+            callType = "video",
+            topic = "Sprint Review",
+            usesCount = 2L,
+            expiresAtMs = nowMs + 3_600_000L,
+            active = true,
+        )
+        assertFalse(activeInvite.isExpiredAt(nowMs))
+        assertTrue(activeInvite.isUsableAt(nowMs))
+        assertEquals("CALL-ABCD-1234", activeInvite.formattedCode)
+        assertEquals("Expires in 1h", com.example.ui.formatCallInviteExpiry(activeInvite.expiresAtMs, nowMs))
+        assertEquals("No expiry", com.example.ui.formatCallInviteExpiry(0L, nowMs))
+        assertEquals("Expired", com.example.ui.formatCallInviteExpiry(nowMs - 1_000L, nowMs))
+        val shareText = com.example.ui.buildCallInviteShareText(activeInvite)
+        assertTrue(shareText.contains("CALL-ABCD-1234"))
+        assertTrue(shareText.contains("Sprint Review"))
+
+        val revokedInvite = activeInvite.copy(active = false)
+        assertFalse(revokedInvite.isUsableAt(nowMs))
+        val expiredInvite = activeInvite.copy(expiresAtMs = nowMs - 5_000L)
+        assertTrue(expiredInvite.isExpiredAt(nowMs))
+        assertFalse(expiredInvite.isUsableAt(nowMs))
+
+        // 4. PlatformConfig default & Elzi v2.4 version check
+        assertTrue(PlatformConfig().allowCallLinks)
+        assertTrue(BuildConfig.VERSION_CODE >= 6)
     }
 }

@@ -97,6 +97,8 @@
         "adminOnlyPosting": { "type": "boolean", "description": "When true, only group admins (or Mani$oft owner admin) can send messages in this group." },
         "groupSlowModeSeconds": { "type": "integer", "enum": [0, 5, 15, 30, 60], "description": "Optional per-group slow-mode cooldown in seconds." },
         "encryptedGroupKeys": { "type": "object" },
+        "pinnedMessages": { "type": "array", "description": "Up to 5 AES-256-GCM encrypted shared pinned messages synced across all chat participants with optional 24h/7d/30d expiry." },
+        "inviteCode": { "type": "string", "description": "Optional active 8-character Group Invite Pass code (empty when revoked)." },
         "disappearingSeconds": { "type": "integer" },
         "typingUid": { "type": "string" },
         "typingName": { "type": "string" },
@@ -271,6 +273,7 @@
         "maxVideoStorySeconds": { "type": "integer", "enum": [15, 30, 60], "description": "Maximum duration cap in seconds for each video story clip." },
         "allowCalls": { "type": "boolean" },
         "allowVideoCalls": { "type": "boolean" },
+        "allowCallLinks": { "type": "boolean", "description": "Allow minting and redeeming expiring zero-enumeration E2EE Call Invite Links." },
         "maxCallMinutes": { "type": "integer", "enum": [0, 15, 30, 60] },
         "allowBurnMessages": { "type": "boolean" },
         "allowBroadcasts": { "type": "boolean" },
@@ -278,6 +281,10 @@
         "allowMediaUploads": { "type": "boolean" },
         "allowVideoMessages": { "type": "boolean", "description": "Allow sending AES-256-GCM encrypted video messages inside chats." },
         "maxVideoMessageSeconds": { "type": "integer", "enum": [15, 30, 60], "description": "Maximum duration cap in seconds for each encrypted chat video clip." },
+        "allowSharedPins": { "type": "boolean", "description": "Allow pinning shared AES-256-GCM encrypted messages across participants in chats." },
+        "maxPinnedMessagesPerChat": { "type": "integer", "enum": [1, 3, 5], "description": "Maximum number of active shared E2EE pinned messages per chat." },
+        "allowGroupInvites": { "type": "boolean", "description": "Allow group admins to mint and users to join via Smart Expiring & Seat-Capped Group Invite Passes." },
+        "allowChannels": { "type": "boolean", "description": "Allow creating, following, and posting to privacy-first verified Broadcast Channels." },
         "allowContactDiscovery": { "type": "boolean" },
         "enforceAntiSpamShield": { "type": "boolean", "description": "When true, globally enforces Stranger Call Shield across all users." },
         "maintenanceMode": { "type": "boolean" },
@@ -309,6 +316,88 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["action", "category", "severity", "actorUid", "actorName", "targetLabel", "summary", "createdAt"]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Zero-enumeration 8-character expiring and seat-capped invite pass allowing instant join into an E2EE group chat.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "groupName": { "type": "string" },
+        "groupColor": { "type": "integer" },
+        "groupDescription": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "memberCount": { "type": "integer" },
+        "usesCount": { "type": "integer" },
+        "maxUses": { "type": "integer", "enum": [0, 5, 15, 20] },
+        "expiresAtMs": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "groupName", "groupColor", "groupDescription", "createdByUid", "createdByName", "memberCount", "usesCount", "maxUses", "expiresAtMs", "active", "createdAt", "updatedAt"]
+    },
+    "BroadcastChannel": {
+      "title": "BroadcastChannel",
+      "description": "Privacy-first one-to-many broadcast channel with private following, Mani$oft verification badges, pinned announcements, and suspension governance.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "handle": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string", "enum": ["Official", "Tech", "News", "Community", "Entertainment"] },
+        "accentColor": { "type": "integer" },
+        "ownerUid": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "verified": { "type": "boolean" },
+        "official": { "type": "boolean" },
+        "suspended": { "type": "boolean" },
+        "followerUids": { "type": "array", "items": { "type": "string" } },
+        "pinnedPostId": { "type": "string" },
+        "pinnedPostPreview": { "type": "string" },
+        "lastPostPreview": { "type": "string" },
+        "postCount": { "type": "integer" },
+        "lastPostAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "handle", "description", "category", "accentColor", "ownerUid", "ownerName", "verified", "official", "suspended", "followerUids", "lastPostPreview", "postCount", "lastPostAt", "createdAt", "updatedAt"]
+    },
+    "ChannelPost": {
+      "title": "ChannelPost",
+      "description": "Rich text or photo update published inside a BroadcastChannel with live emoji reactions and unique view counters.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "text": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "reactions": { "type": "object" },
+        "viewerUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "authorUid", "authorName", "text", "viewerUids", "createdAt", "updatedAt"]
+    },
+    "CallInvite": {
+      "title": "CallInvite",
+      "description": "Zero-enumeration 8-character expiring and revocable E2EE Voice/Video Call Invite Link.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "hostColor": { "type": "integer" },
+        "callType": { "type": "string", "enum": ["voice", "video"] },
+        "topic": { "type": "string" },
+        "usesCount": { "type": "integer" },
+        "expiresAtMs": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostUid", "hostName", "hostColor", "callType", "topic", "usesCount", "expiresAtMs", "active", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -367,6 +456,22 @@
     "/admin_audit_logs/{eventId}": {
       "schema": { "$ref": "#/entities/AdminAuditEvent" },
       "description": "Immutable owner-only governance audit trail."
+    },
+    "/group_invites/{code}": {
+      "schema": { "$ref": "#/entities/GroupInvite" },
+      "description": "Zero-enumeration exact-code lookup collection for Smart Expiring & Seat-Capped Group Invite Passes."
+    },
+    "/channels/{channelId}": {
+      "schema": { "$ref": "#/entities/BroadcastChannel" },
+      "description": "Privacy-first verified broadcast channels with private following and Mani$oft governance."
+    },
+    "/channels/{channelId}/posts/{postId}": {
+      "schema": { "$ref": "#/entities/ChannelPost" },
+      "description": "Broadcast updates with live emoji reactions and unique view counters."
+    },
+    "/call_invites/{code}": {
+      "schema": { "$ref": "#/entities/CallInvite" },
+      "description": "Zero-enumeration exact-code lookup collection for Expiring E2EE Call Invite Links."
     }
   }
 }

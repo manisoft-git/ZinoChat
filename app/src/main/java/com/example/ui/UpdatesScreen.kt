@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -42,12 +43,15 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +87,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AuthorStoryReel
+import com.example.data.BroadcastChannel
+import com.example.data.CHANNEL_CATEGORIES
 import com.example.data.DirectoryProfile
 import com.example.data.MutedStoriesStore
 import com.example.data.OFFICIAL_ADMIN_SENDER
@@ -127,6 +133,12 @@ fun UpdatesScreen(
     onToggleStatusReaction: (StatusUpdate, String) -> Unit = { _, _ -> },
     onReplyToStatus: (StatusUpdate, String) -> Unit = { _, _ -> },
     onDeleteStatus: (String) -> Unit,
+    channelsState: UiState<List<BroadcastChannel>> = UiState.Success(emptyList()),
+    isOwnerAdmin: Boolean = false,
+    allowChannels: Boolean = true,
+    onOpenChannel: (BroadcastChannel) -> Unit = {},
+    onToggleFollowChannel: (BroadcastChannel) -> Unit = {},
+    onCreateChannel: (name: String, handle: String, description: String, category: String, accentColor: Int, asOfficial: Boolean) -> Unit = { _, _, _, _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -138,6 +150,9 @@ fun UpdatesScreen(
     var viewingReelAuthorId by remember { mutableStateOf<String?>(null) }
     var viewingInitialIndex by remember { mutableIntStateOf(0) }
     var showMutedSection by remember { mutableStateOf(false) }
+    var showCreateChannelSheet by remember { mutableStateOf(false) }
+    var channelSearchQuery by remember { mutableStateOf("") }
+    var selectedChannelCategory by remember { mutableStateOf("All") }
 
     val statusMediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -181,7 +196,7 @@ fun UpdatesScreen(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                 ) {
                     Text(
-                        text = "6h • 24h • 48h Stories",
+                        text = "Stories • Channels",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         fontWeight = FontWeight.SemiBold,
@@ -595,6 +610,222 @@ fun UpdatesScreen(
                                 }
                             }
                         }
+
+                        // === PRIVACY-FIRST BROADCAST CHANNELS SECTION ===
+                        item(key = "channels_section_divider") {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                        }
+
+                        item(key = "channels_section_header") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Channels",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                    Text(
+                                        text = "Follow updates privately — zero phone or email exposure",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (allowChannels || isOwnerAdmin) {
+                                    FilledTonalButton(
+                                        onClick = { showCreateChannelSheet = true },
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                        modifier = Modifier.testTag("create_channel_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Add,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("New", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!allowChannels && !isOwnerAdmin) {
+                            item(key = "channels_paused_notice") {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Broadcast Channels are currently paused by $OFFICIAL_ADMIN_SENDER.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(14.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            when (channelsState) {
+                                is UiState.Loading -> {
+                                    item(key = "channels_loading") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 18.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(24.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                is UiState.Error -> {
+                                    item(key = "channels_error") {
+                                        Text(
+                                            text = channelsState.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                        )
+                                    }
+                                }
+
+                                is UiState.Success -> {
+                                    val allChannels = channelsState.data.filter { !it.suspended || isOwnerAdmin }
+                                    val followingChannels = allChannels.filter {
+                                        currentUserId in it.followerUids || it.ownerUid == currentUserId
+                                    }
+                                    val query = channelSearchQuery.trim().lowercase()
+                                    val exploreChannels = allChannels.filter { ch ->
+                                        val matchCat = selectedChannelCategory == "All" || ch.category == selectedChannelCategory
+                                        val matchQuery = query.isEmpty() ||
+                                            ch.name.lowercase().contains(query) ||
+                                            ch.handle.lowercase().contains(query) ||
+                                            ch.description.lowercase().contains(query)
+                                        val notAlreadyFollowing = query.isNotEmpty() || selectedChannelCategory != "All" ||
+                                            (currentUserId !in ch.followerUids && ch.ownerUid != currentUserId)
+                                        matchCat && matchQuery && notAlreadyFollowing
+                                    }
+
+                                    if (followingChannels.isNotEmpty()) {
+                                        item(key = "channels_following_label") {
+                                            Text(
+                                                text = "Following (${followingChannels.size})",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                                            )
+                                        }
+                                        items(followingChannels, key = { "following_ch_${it.id}" }) { ch ->
+                                            BroadcastChannelRowCard(
+                                                channel = ch,
+                                                currentUserId = currentUserId,
+                                                onOpen = { onOpenChannel(ch) },
+                                                onToggleFollow = { onToggleFollowChannel(ch) },
+                                            )
+                                        }
+                                    }
+
+                                    item(key = "channels_explore_controls") {
+                                        Column(
+                                            modifier = Modifier.padding(top = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = "Find Channels",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(start = 4.dp),
+                                            )
+                                            OutlinedTextField(
+                                                value = channelSearchQuery,
+                                                onValueChange = { channelSearchQuery = it },
+                                                placeholder = { Text("Search channels or @handles…") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Search,
+                                                        contentDescription = null,
+                                                    )
+                                                },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("channels_search_input"),
+                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                (listOf("All") + CHANNEL_CATEGORIES).forEach { cat ->
+                                                    FilterChip(
+                                                        selected = selectedChannelCategory == cat,
+                                                        onClick = { selectedChannelCategory = cat },
+                                                        label = { Text(cat) },
+                                                        modifier = Modifier.testTag("channel_filter_$cat"),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (exploreChannels.isEmpty()) {
+                                        item(key = "channels_explore_empty") {
+                                            Surface(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(18.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(16.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Campaign,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                    Text(
+                                                        text = if (allChannels.isEmpty()) {
+                                                            "No broadcast channels yet. Tap + New to launch the first Elzi channel!"
+                                                        } else {
+                                                            "You're already following every matching channel."
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        items(exploreChannels, key = { "explore_ch_${it.id}" }) { ch ->
+                                            BroadcastChannelRowCard(
+                                                channel = ch,
+                                                currentUserId = currentUserId,
+                                                onOpen = { onOpenChannel(ch) },
+                                                onToggleFollow = { onToggleFollowChannel(ch) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -674,6 +905,18 @@ fun UpdatesScreen(
                 onPostVideoStatus(selectedMedia.uri, caption, startMs, endMs, durationHours, audience)
                 pendingMedia = null
             },
+        )
+    }
+
+    if (showCreateChannelSheet) {
+        CreateChannelSheet(
+            isOwnerAdmin = isOwnerAdmin,
+            defaultOfficial = false,
+            onCreate = { name, handle, description, category, accentColor, asOfficial ->
+                onCreateChannel(name, handle, description, category, accentColor, asOfficial)
+                showCreateChannelSheet = false
+            },
+            onDismiss = { showCreateChannelSheet = false },
         )
     }
 }

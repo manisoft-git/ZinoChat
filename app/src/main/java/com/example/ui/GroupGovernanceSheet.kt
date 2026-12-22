@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ChatListItem
 import com.example.data.DirectoryProfile
+import com.example.data.GroupInvite
 import com.example.ui.theme.AvatarPalette
 
 private val GroupSlowModeOptions = listOf(0L to "Off", 5L to "5s", 15L to "15s", 30L to "30s", 60L to "60s")
@@ -82,6 +83,11 @@ fun GroupGovernanceSheet(
     onAddMembers: (List<DirectoryProfile>) -> Unit,
     onRemoveMember: (targetUid: String, targetName: String) -> Unit,
     onLeaveGroup: () -> Unit,
+    allowGroupInvites: Boolean = true,
+    onLookupGroupInvite: (rawCode: String, onResult: (Result<GroupInvite?>) -> Unit) -> Unit = { _, cb -> cb(Result.success(null)) },
+    onCreateOrRotateGroupInvite: (maxUses: Long, durationHours: Long, onResult: (Result<GroupInvite>) -> Unit) -> Unit = { _, _, _ -> },
+    onRevokeGroupInvite: (onDone: () -> Unit) -> Unit = { it() },
+    onCopyFeedback: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val thread = chatItem.thread
@@ -341,6 +347,17 @@ fun GroupGovernanceSheet(
                         }
                     }
                 }
+            }
+
+            if (isGroupAdmin) {
+                GroupInvitePassCard(
+                    thread = thread,
+                    allowGroupInvites = allowGroupInvites,
+                    onLookupInvite = onLookupGroupInvite,
+                    onCreateOrRotateInvite = onCreateOrRotateGroupInvite,
+                    onRevokeInvite = onRevokeGroupInvite,
+                    onCopyFeedback = onCopyFeedback,
+                )
             }
 
             // Members Roster Header

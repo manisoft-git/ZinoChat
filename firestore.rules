@@ -61,6 +61,35 @@ service cloud.firestore {
       return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
     }
 
+    function isValidInviteCode(code) {
+      return code is string && code.size() == 8 && code.matches('^[A-Z0-9]{8}$');
+    }
+
+    function isValidGroupInvite(data) {
+      return data.chatId is string && data.chatId.size() >= 1 && data.chatId.size() <= 128 &&
+             data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 60 &&
+             data.groupColor is int && data.groupColor >= 0 && data.groupColor <= 7 &&
+             data.groupDescription is string && data.groupDescription.size() <= 300 &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 60 &&
+             data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 25 &&
+             data.usesCount is int && data.usesCount >= 0 && data.usesCount <= 10000 &&
+             data.maxUses is int && data.maxUses in [0, 5, 15, 20] &&
+             data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isActiveInviteForChat(code, chatId) {
+      let inv = get(/databases/$(database)/documents/group_invites/$(code)).data;
+      return exists(/databases/$(database)/documents/group_invites/$(code)) &&
+             inv.chatId == chatId &&
+             inv.active == true &&
+             (inv.expiresAtMs == 0 || inv.expiresAtMs > request.time.toMillis()) &&
+             (inv.maxUses == 0 || inv.usesCount < inv.maxUses);
+    }
+
     function isValidUserAccount(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
@@ -121,6 +150,25 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidSharedPinnedMessage(entry) {
+      return entry is map &&
+             entry.keys().size() == 8 &&
+             entry.messageId is string && entry.messageId.size() >= 1 && entry.messageId.size() <= 128 &&
+             entry.senderName is string && entry.senderName.size() >= 1 && entry.senderName.size() <= 60 &&
+             entry.pinnedByUid is string && entry.pinnedByUid.size() >= 1 && entry.pinnedByUid.size() <= 128 &&
+             entry.pinnedByName is string && entry.pinnedByName.size() >= 1 && entry.pinnedByName.size() <= 60 &&
+             entry.ciphertext is string && entry.ciphertext.size() >= 1 && entry.ciphertext.size() <= 1000 &&
+             entry.iv is string && entry.iv.size() >= 4 && entry.iv.size() <= 128 &&
+             entry.pinnedAtMs is int && entry.pinnedAtMs >= 0 &&
+             entry.expiresAtMs is int && entry.expiresAtMs >= 0;
+    }
+
+    function isValidPinnedMessagesList(arr) {
+      return arr is list &&
+             arr.size() <= 5 &&
+             (arr.size() == 0 || isValidSharedPinnedMessage(arr[0]));
+    }
+
     function isValidChatThread(data) {
       return isBoundedStringList(data.participantUids, 20) && data.participantUids.size() >= 1 &&
              data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
@@ -137,6 +185,8 @@ service cloud.firestore {
              (!('adminOnlyPosting' in data) || data.adminOnlyPosting == null || data.adminOnlyPosting is bool) &&
              (!('groupSlowModeSeconds' in data) || data.groupSlowModeSeconds == null || (data.groupSlowModeSeconds is int && data.groupSlowModeSeconds in [0, 5, 15, 30, 60])) &&
              (!('encryptedGroupKeys' in data) || data.encryptedGroupKeys == null || (data.encryptedGroupKeys is map && data.encryptedGroupKeys.size() <= 20)) &&
+             (!('pinnedMessages' in data) || data.pinnedMessages == null || (data.pinnedMessages is list && data.pinnedMessages.size() <= 5)) &&
+             (!('inviteCode' in data) || data.inviteCode == null || (data.inviteCode is string && (data.inviteCode == '' || isValidInviteCode(data.inviteCode)))) &&
              data.disappearingSeconds is int && data.disappearingSeconds in [0, 86400, 604800] &&
              (!('typingUid' in data) || data.typingUid == null || (data.typingUid is string && data.typingUid.size() <= 128)) &&
              (!('typingName' in data) || data.typingName == null || (data.typingName is string && data.typingName.size() <= 60)) &&
@@ -148,6 +198,80 @@ service cloud.firestore {
              isValidTimestamp(data.lastMessageAt) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGroupGovernanceFields(data) {
+      return isBoundedStringList(data.participantUids, 20) && data.participantUids.size() >= 1 &&
+             data.peerName is string && data.peerName.size() >= 1 && data.peerName.size() <= 60 &&
+             (!('groupName' in data) || data.groupName == null || (data.groupName is string && data.groupName.size() <= 60)) &&
+             (!('groupColor' in data) || data.groupColor == null || (data.groupColor is int && data.groupColor >= 0 && data.groupColor <= 7)) &&
+             (!('groupDescription' in data) || data.groupDescription == null || (data.groupDescription is string && data.groupDescription.size() <= 300)) &&
+             (!('adminUids' in data) || data.adminUids == null || isBoundedStringList(data.adminUids, 20)) &&
+             (!('adminOnlyPosting' in data) || data.adminOnlyPosting == null || data.adminOnlyPosting is bool) &&
+             (!('groupSlowModeSeconds' in data) || data.groupSlowModeSeconds == null || (data.groupSlowModeSeconds is int && data.groupSlowModeSeconds in [0, 5, 15, 30, 60])) &&
+             (!('encryptedGroupKeys' in data) || data.encryptedGroupKeys == null || (data.encryptedGroupKeys is map && data.encryptedGroupKeys.size() <= 20)) &&
+             (!('inviteCode' in data) || data.inviteCode == null || (data.inviteCode is string && (data.inviteCode == '' || isValidInviteCode(data.inviteCode))));
+    }
+
+    function isValidChatUpdate(chatId) {
+      let inc = request.resource.data;
+      let ex = resource.data;
+      let changed = inc.diff(ex).affectedKeys();
+      return isSignedIn() &&
+             isValidId(chatId) &&
+             inc.creatorUid == ex.creatorUid &&
+             inc.peerUid == ex.peerUid &&
+             inc.chatType == ex.chatType &&
+             inc.createdAt == ex.createdAt &&
+             isValidTimestamp(inc.updatedAt) &&
+             (
+               // Action 1: Message preview update
+               (changed.hasOnly(['lastCiphertext', 'lastIv', 'lastMessageType', 'lastSenderUid', 'lastMessageAt', 'typingUid', 'typingName', 'typingAt', 'updatedAt']) &&
+                request.auth.uid in ex.participantUids &&
+                inc.lastSenderUid == request.auth.uid &&
+                inc.lastCiphertext is string && inc.lastCiphertext.size() <= 12000 &&
+                inc.lastIv is string && inc.lastIv.size() <= 128 &&
+                inc.lastMessageType is string && inc.lastMessageType in ['none', 'text', 'image', 'audio', 'file', 'video'] &&
+                isValidTimestamp(inc.lastMessageAt)) ||
+               // Action 2: Typing indicator
+               (changed.hasOnly(['typingUid', 'typingName', 'typingAt', 'updatedAt']) &&
+                request.auth.uid in ex.participantUids &&
+                (!('typingUid' in inc) || inc.typingUid == null || (inc.typingUid is string && inc.typingUid.size() <= 128)) &&
+                (!('typingName' in inc) || inc.typingName == null || (inc.typingName is string && inc.typingName.size() <= 60)) &&
+                (!('typingAt' in inc) || inc.typingAt == null || isValidTimestamp(inc.typingAt))) ||
+               // Action 3: Disappearing messages timer
+               (changed.hasOnly(['disappearingSeconds', 'updatedAt']) &&
+                request.auth.uid in ex.participantUids &&
+                inc.disappearingSeconds is int && inc.disappearingSeconds in [0, 86400, 604800]) ||
+               // Action 4: Group Admin or Mani$oft Owner Admin governance + inviteCode
+               (ex.chatType == 'group' &&
+                (isGroupAdmin(ex) || isManisoftAdmin()) &&
+                changed.hasOnly(['groupName', 'peerName', 'groupColor', 'groupDescription', 'adminUids', 'adminOnlyPosting', 'groupSlowModeSeconds', 'participantUids', 'encryptedGroupKeys', 'inviteCode', 'updatedAt']) &&
+                isValidGroupGovernanceFields(inc)) ||
+               // Action 5: Voluntary group leave
+               (ex.chatType == 'group' &&
+                request.auth.uid in ex.participantUids &&
+                !(request.auth.uid in inc.participantUids) &&
+                inc.participantUids is list && inc.participantUids.size() == ex.participantUids.size() - 1 &&
+                changed.hasOnly(['participantUids', 'adminUids', 'updatedAt'])) ||
+               // Action 6: Shared E2EE Pinned Messages
+               (changed.hasOnly(['pinnedMessages', 'updatedAt']) &&
+                request.auth.uid in ex.participantUids &&
+                (!(ex.chatType == 'group' && ex.get('adminOnlyPosting', false) == true) || isGroupAdmin(ex)) &&
+                isValidPinnedMessagesList(inc.pinnedMessages)) ||
+               // Action 7: Self-join an E2EE group via active, non-expired, non-exhausted Group Invite Pass
+               (ex.chatType == 'group' &&
+                changed.hasOnly(['participantUids', 'updatedAt']) &&
+                !(request.auth.uid in ex.participantUids) &&
+                request.auth.uid in inc.participantUids &&
+                inc.participantUids is list &&
+                inc.participantUids.size() == ex.participantUids.size() + 1 &&
+                inc.participantUids.size() <= 20 &&
+                inc.participantUids.hasAll(ex.participantUids) &&
+                ex.get('inviteCode', '') is string &&
+                isValidInviteCode(ex.get('inviteCode', '')) &&
+                isActiveInviteForChat(ex.inviteCode, chatId))
+             );
     }
 
     function isValidEncryptedMessage(data) {
@@ -271,6 +395,7 @@ service cloud.firestore {
              (!('maxVideoStorySeconds' in data) || (data.maxVideoStorySeconds is int && data.maxVideoStorySeconds in [15, 30, 60])) &&
              data.allowCalls is bool &&
              (!('allowVideoCalls' in data) || data.allowVideoCalls is bool) &&
+             (!('allowCallLinks' in data) || data.allowCallLinks is bool) &&
              (!('maxCallMinutes' in data) || (data.maxCallMinutes is int && data.maxCallMinutes in [0, 15, 30, 60])) &&
              data.allowBurnMessages is bool &&
              data.allowBroadcasts is bool &&
@@ -278,6 +403,10 @@ service cloud.firestore {
              (!('allowMediaUploads' in data) || data.allowMediaUploads is bool) &&
              (!('allowVideoMessages' in data) || data.allowVideoMessages is bool) &&
              (!('maxVideoMessageSeconds' in data) || (data.maxVideoMessageSeconds is int && data.maxVideoMessageSeconds in [15, 30, 60])) &&
+             (!('allowSharedPins' in data) || data.allowSharedPins is bool) &&
+             (!('maxPinnedMessagesPerChat' in data) || (data.maxPinnedMessagesPerChat is int && data.maxPinnedMessagesPerChat in [1, 3, 5])) &&
+             (!('allowGroupInvites' in data) || data.allowGroupInvites is bool) &&
+             (!('allowChannels' in data) || data.allowChannels is bool) &&
              (!('allowContactDiscovery' in data) || data.allowContactDiscovery is bool) &&
              (!('enforceAntiSpamShield' in data) || data.enforceAntiSpamShield is bool) &&
              data.maintenanceMode is bool &&
@@ -302,6 +431,104 @@ service cloud.firestore {
              data.targetLabel is string && data.targetLabel.size() <= 120 &&
              data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
              isValidTimestamp(data.createdAt);
+    }
+
+    function isValidChannelHandle(h) {
+      return h is string && h.size() >= 3 && h.size() <= 32 && h.matches('^[a-z0-9_]{3,32}$');
+    }
+
+    function isValidBroadcastChannel(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+             isValidChannelHandle(data.handle) &&
+             data.description is string && data.description.size() <= 240 &&
+             data.category is string && data.category in ['Official', 'Tech', 'News', 'Community', 'Entertainment'] &&
+             data.accentColor is int && data.accentColor >= 0 && data.accentColor <= 7 &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 60 &&
+             data.verified is bool &&
+             data.official is bool &&
+             data.suspended is bool &&
+             isBoundedStringList(data.followerUids, 500) &&
+             (!('pinnedPostId' in data) || data.pinnedPostId == null || (data.pinnedPostId is string && data.pinnedPostId.size() <= 128)) &&
+             (!('pinnedPostPreview' in data) || data.pinnedPostPreview == null || (data.pinnedPostPreview is string && data.pinnedPostPreview.size() <= 200)) &&
+             data.lastPostPreview is string && data.lastPostPreview.size() <= 240 &&
+             data.postCount is int && data.postCount >= 0 && data.postCount <= 100000 &&
+             isValidTimestamp(data.lastPostAt) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChannelPost(data) {
+      return data.channelId is string && data.channelId.size() >= 1 && data.channelId.size() <= 128 &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+             data.text is string && data.text.size() <= 2000 &&
+             (!('imageBase64' in data) || data.imageBase64 == null || (data.imageBase64 is string && data.imageBase64.size() <= 650000)) &&
+             (data.text.size() >= 1 || ('imageBase64' in data && data.imageBase64 is string && data.imageBase64.size() >= 1)) &&
+             (!('reactions' in data) || data.reactions == null || (data.reactions is map && data.reactions.size() <= 500)) &&
+             isBoundedStringList(data.viewerUids, 500) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCallInviteCode(code) {
+      return code is string && code.size() == 8 && code.matches('^[A-Z0-9]{8}$');
+    }
+
+    function isValidCallInvite(data) {
+      return data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60 &&
+             data.hostColor is int && data.hostColor >= 0 && data.hostColor <= 7 &&
+             data.callType is string && data.callType in ['voice', 'video'] &&
+             data.topic is string && data.topic.size() <= 80 &&
+             data.usesCount is int && data.usesCount >= 0 && data.usesCount <= 10000 &&
+             data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChannelUpdate(channelId) {
+      let inc = request.resource.data;
+      let ex = resource.data;
+      let changed = inc.diff(ex).affectedKeys();
+      return isSignedIn() &&
+             isValidId(channelId) &&
+             inc.ownerUid == ex.ownerUid &&
+             inc.handle == ex.handle &&
+             inc.createdAt == ex.createdAt &&
+             isValidTimestamp(inc.updatedAt) &&
+             (
+               // Action A: Any signed-in user privately follows or unfollows themselves only
+               (changed.hasOnly(['followerUids', 'updatedAt']) &&
+                isBoundedStringList(inc.followerUids, 500) &&
+                (
+                  (!(request.auth.uid in ex.followerUids) &&
+                   (request.auth.uid in inc.followerUids) &&
+                   inc.followerUids.size() == ex.followerUids.size() + 1 &&
+                   inc.followerUids.hasAll(ex.followerUids)) ||
+                  ((request.auth.uid in ex.followerUids) &&
+                   !(request.auth.uid in inc.followerUids) &&
+                   inc.followerUids.size() == ex.followerUids.size() - 1 &&
+                   ex.followerUids.hasAll(inc.followerUids))
+                )) ||
+               // Action B: Channel owner updates metadata, pins a post, or records a new broadcast post
+               (ex.ownerUid == request.auth.uid &&
+                ex.suspended == false &&
+                changed.hasOnly(['name', 'description', 'category', 'accentColor', 'pinnedPostId', 'pinnedPostPreview', 'lastPostPreview', 'lastPostAt', 'postCount', 'updatedAt']) &&
+                inc.lastPostPreview is string && inc.lastPostPreview.size() <= 240 &&
+                inc.postCount is int && inc.postCount >= 0 && inc.postCount <= 100000 &&
+                (!('pinnedPostId' in inc) || inc.pinnedPostId == null || (inc.pinnedPostId is string && inc.pinnedPostId.size() <= 128)) &&
+                (!('pinnedPostPreview' in inc) || inc.pinnedPostPreview == null || (inc.pinnedPostPreview is string && inc.pinnedPostPreview.size() <= 200))) ||
+               // Action C: Mani$oft Owner Admin verifies, suspends, pins, or broadcasts to official channels
+               (isManisoftAdmin() &&
+                changed.hasOnly(['verified', 'official', 'suspended', 'pinnedPostId', 'pinnedPostPreview', 'lastPostPreview', 'lastPostAt', 'postCount', 'updatedAt']) &&
+                inc.verified is bool &&
+                inc.official is bool &&
+                inc.suspended is bool &&
+                inc.lastPostPreview is string && inc.lastPostPreview.size() <= 240 &&
+                inc.postCount is int && inc.postCount >= 0 && inc.postCount <= 100000)
+             );
     }
 
     // --- 1. Private User Account & Starred Messages ---
@@ -433,41 +660,10 @@ service cloud.firestore {
                        incoming().creatorUid == request.auth.uid &&
                        request.auth.uid in incoming().participantUids &&
                        incoming().keys().hasAll(['participantUids', 'creatorUid', 'peerUid', 'creatorName', 'peerName', 'creatorPublicKey', 'peerPublicKey', 'chatType', 'disappearingSeconds', 'lastCiphertext', 'lastIv', 'lastMessageType', 'lastSenderUid', 'lastMessageAt', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['participantUids', 'creatorUid', 'peerUid', 'creatorName', 'peerName', 'creatorPublicKey', 'peerPublicKey', 'chatType', 'groupName', 'groupColor', 'groupDescription', 'adminUids', 'adminOnlyPosting', 'groupSlowModeSeconds', 'encryptedGroupKeys', 'disappearingSeconds', 'typingUid', 'typingName', 'typingAt', 'lastCiphertext', 'lastIv', 'lastMessageType', 'lastSenderUid', 'lastMessageAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['participantUids', 'creatorUid', 'peerUid', 'creatorName', 'peerName', 'creatorPublicKey', 'peerPublicKey', 'chatType', 'groupName', 'groupColor', 'groupDescription', 'adminUids', 'adminOnlyPosting', 'groupSlowModeSeconds', 'encryptedGroupKeys', 'pinnedMessages', 'inviteCode', 'disappearingSeconds', 'typingUid', 'typingName', 'typingAt', 'lastCiphertext', 'lastIv', 'lastMessageType', 'lastSenderUid', 'lastMessageAt', 'createdAt', 'updatedAt']) &&
                        isValidChatThread(incoming());
 
-      allow update: if isSignedIn() &&
-                       isValidId(chatId) &&
-                       isValidChatThread(incoming()) &&
-                       incoming().creatorUid == existing().creatorUid &&
-                       incoming().peerUid == existing().peerUid &&
-                       incoming().chatType == existing().chatType &&
-                       incoming().createdAt == existing().createdAt &&
-                       (
-                         // Action 1: Update last encrypted message preview
-                         (request.auth.uid in existing().participantUids &&
-                          incoming().participantUids == existing().participantUids &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['lastCiphertext', 'lastIv', 'lastMessageType', 'lastSenderUid', 'lastMessageAt', 'typingUid', 'typingName', 'typingAt', 'updatedAt']) &&
-                          incoming().lastSenderUid == request.auth.uid) ||
-                         // Action 2: Typing indicator update
-                         (request.auth.uid in existing().participantUids &&
-                          incoming().participantUids == existing().participantUids &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['typingUid', 'typingName', 'typingAt', 'updatedAt'])) ||
-                         // Action 3: Disappearing messages timer toggle
-                         (request.auth.uid in existing().participantUids &&
-                          incoming().participantUids == existing().participantUids &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['disappearingSeconds', 'updatedAt'])) ||
-                         // Action 4: Group Admin or Mani$oft Owner Admin updates group metadata, roles, members, announcement lock, or group slow-mode
-                         (existing().chatType == 'group' &&
-                          (isGroupAdmin(existing()) || isManisoftAdmin()) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['groupName', 'peerName', 'groupColor', 'groupDescription', 'adminUids', 'adminOnlyPosting', 'groupSlowModeSeconds', 'participantUids', 'encryptedGroupKeys', 'updatedAt'])) ||
-                         // Action 5: Group member voluntarily leaves group
-                         (existing().chatType == 'group' &&
-                          request.auth.uid in existing().participantUids &&
-                          !(request.auth.uid in incoming().participantUids) &&
-                          incoming().participantUids.size() == existing().participantUids.size() - 1 &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['participantUids', 'adminUids', 'updatedAt']))
-                       );
+      allow update: if isValidChatUpdate(chatId);
 
       allow delete: if isSignedIn() && isValidId(chatId) && (
         existing().creatorUid == request.auth.uid ||
@@ -710,8 +906,8 @@ service cloud.firestore {
                                incoming().keys().hasAll(['bannerText', 'bannerSeverity', 'allowStories', 'allowCalls', 'allowBurnMessages', 'allowBroadcasts', 'maintenanceMode', 'updatedBy', 'updatedAt']) &&
                                incoming().keys().hasOnly([
                                  'bannerText', 'bannerSeverity', 'allowStories', 'allowVideoStories', 'maxVideoStorySeconds', 'allowCalls',
-                                 'allowVideoCalls', 'maxCallMinutes',
-                                 'allowBurnMessages', 'allowBroadcasts', 'allowVoiceNotes', 'allowMediaUploads', 'allowVideoMessages', 'maxVideoMessageSeconds', 'allowContactDiscovery', 'enforceAntiSpamShield', 'maintenanceMode',
+                                 'allowVideoCalls', 'allowCallLinks', 'maxCallMinutes',
+                                 'allowBurnMessages', 'allowBroadcasts', 'allowVoiceNotes', 'allowMediaUploads', 'allowVideoMessages', 'maxVideoMessageSeconds', 'allowSharedPins', 'maxPinnedMessagesPerChat', 'allowGroupInvites', 'allowChannels', 'allowContactDiscovery', 'enforceAntiSpamShield', 'maintenanceMode',
                                  'suspendedUids', 'slowModeSeconds',
                                  'latestVersionCode', 'minRequiredVersionCode', 'updateWarningMessage', 'updateUrl',
                                  'appKillSwitch', 'killSwitchMessage',
@@ -720,6 +916,52 @@ service cloud.firestore {
                                isValidPlatformConfig(incoming());
 
       allow delete: if false;
+    }
+
+    // --- 7b. Zero-Enumeration Expiring & Seat-Capped Group Invite Passes ---
+    match /group_invites/{code} {
+      // Exact-code GET only so users with a shared pass can preview before joining; listing strictly owner-only
+      allow get: if isSignedIn() && isValidInviteCode(code);
+      allow list: if isManisoftAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidInviteCode(code) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().active == true &&
+                       incoming().usesCount == 0 &&
+                       incoming().keys().hasAll(['chatId', 'groupName', 'groupColor', 'groupDescription', 'createdByUid', 'createdByName', 'memberCount', 'usesCount', 'maxUses', 'expiresAtMs', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['chatId', 'groupName', 'groupColor', 'groupDescription', 'createdByUid', 'createdByName', 'memberCount', 'usesCount', 'maxUses', 'expiresAtMs', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidGroupInvite(incoming()) &&
+                       exists(/databases/$(database)/documents/chats/$(incoming().chatId)) &&
+                       (isGroupAdmin(get(/databases/$(database)/documents/chats/$(incoming().chatId)).data) || isManisoftAdmin());
+
+      allow update: if isSignedIn() &&
+                       isValidInviteCode(code) &&
+                       isValidGroupInvite(incoming()) &&
+                       incoming().chatId == existing().chatId &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdByName == existing().createdByName &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action A: Group Admin or Mani$oft Owner Admin revokes or updates invite pass metadata
+                         ((isManisoftAdmin() ||
+                           (exists(/databases/$(database)/documents/chats/$(existing().chatId)) &&
+                            isGroupAdmin(get(/databases/$(database)/documents/chats/$(existing().chatId)).data))) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'maxUses', 'expiresAtMs', 'groupName', 'groupColor', 'groupDescription', 'memberCount', 'updatedAt'])) ||
+                         // Action B: Joining user atomically increments usesCount & memberCount while joining the group
+                         (existing().active == true &&
+                          (existing().expiresAtMs == 0 || existing().expiresAtMs > request.time.toMillis()) &&
+                          (existing().maxUses == 0 || existing().usesCount < existing().maxUses) &&
+                          incoming().usesCount == existing().usesCount + 1 &&
+                          incoming().memberCount == existing().memberCount + 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['usesCount', 'memberCount', 'updatedAt']) &&
+                          request.auth.uid in getAfter(/databases/$(database)/documents/chats/$(existing().chatId)).data.participantUids)
+                       );
+
+      allow delete: if isSignedIn() && isValidInviteCode(code) && (
+        existing().createdByUid == request.auth.uid ||
+        isManisoftAdmin()
+      );
     }
 
     // --- 8. Immutable Mani$oft Owner Audit Trail (Admin-Only) ---
@@ -735,6 +977,109 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isManisoftAdmin() && isValidId(eventId);
+    }
+
+    // --- 9. Privacy-First Verified Broadcast Channels & Posts ---
+    match /channels/{channelId} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+                       isValidId(channelId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().postCount == 0 &&
+                       incoming().suspended == false &&
+                       (isManisoftAdmin() || (incoming().verified == false && incoming().official == false)) &&
+                       incoming().keys().hasAll(['name', 'handle', 'description', 'category', 'accentColor', 'ownerUid', 'ownerName', 'verified', 'official', 'suspended', 'followerUids', 'lastPostPreview', 'postCount', 'lastPostAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'handle', 'description', 'category', 'accentColor', 'ownerUid', 'ownerName', 'verified', 'official', 'suspended', 'followerUids', 'pinnedPostId', 'pinnedPostPreview', 'lastPostPreview', 'postCount', 'lastPostAt', 'createdAt', 'updatedAt']) &&
+                       isValidBroadcastChannel(incoming());
+
+      allow update: if isValidChannelUpdate(channelId);
+
+      allow delete: if isSignedIn() && isValidId(channelId) && (
+        existing().ownerUid == request.auth.uid ||
+        isManisoftAdmin()
+      );
+
+      match /posts/{postId} {
+        allow get, list: if isSignedIn() && isValidId(channelId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(channelId) &&
+                         isValidId(postId) &&
+                         incoming().channelId == channelId &&
+                         incoming().authorUid == request.auth.uid &&
+                         exists(/databases/$(database)/documents/channels/$(channelId)) &&
+                         (get(/databases/$(database)/documents/channels/$(channelId)).data.suspended == false || isManisoftAdmin()) &&
+                         (get(/databases/$(database)/documents/channels/$(channelId)).data.ownerUid == request.auth.uid || isManisoftAdmin()) &&
+                         incoming().keys().hasAll(['channelId', 'authorUid', 'authorName', 'text', 'viewerUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['channelId', 'authorUid', 'authorName', 'text', 'imageBase64', 'reactions', 'viewerUids', 'createdAt', 'updatedAt']) &&
+                         isValidChannelPost(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(channelId) &&
+                         isValidId(postId) &&
+                         incoming().channelId == existing().channelId &&
+                         incoming().authorUid == existing().authorUid &&
+                         incoming().authorName == existing().authorName &&
+                         incoming().text == existing().text &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         (
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt']) &&
+                            incoming().reactions is map &&
+                            incoming().reactions.size() <= 500) ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['viewerUids', 'updatedAt']) &&
+                            isBoundedStringList(incoming().viewerUids, 500) &&
+                            request.auth.uid in incoming().viewerUids)
+                         );
+
+        allow delete: if isSignedIn() && isValidId(channelId) && isValidId(postId) && (
+          existing().authorUid == request.auth.uid ||
+          isManisoftAdmin()
+        );
+      }
+    }
+
+    // --- 10. Expiring Zero-Enumeration E2EE Call Invite Links ---
+    match /call_invites/{code} {
+      // Exact-code GET only so recipients can inspect a shared code; users can only list their own links (admin lists all)
+      allow get: if isSignedIn() && isValidCallInviteCode(code);
+      allow list: if isSignedIn() && (existing().hostUid == request.auth.uid || isManisoftAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidCallInviteCode(code) &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().active == true &&
+                       incoming().usesCount == 0 &&
+                       incoming().keys().hasAll(['hostUid', 'hostName', 'hostColor', 'callType', 'topic', 'usesCount', 'expiresAtMs', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['hostUid', 'hostName', 'hostColor', 'callType', 'topic', 'usesCount', 'expiresAtMs', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidCallInvite(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidCallInviteCode(code) &&
+                       isValidCallInvite(incoming()) &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().hostName == existing().hostName &&
+                       incoming().hostColor == existing().hostColor &&
+                       incoming().callType == existing().callType &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action A: Host or Mani$oft Owner Admin revokes or updates expiry/topic
+                         ((existing().hostUid == request.auth.uid || isManisoftAdmin()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'topic', 'expiresAtMs', 'updatedAt'])) ||
+                         // Action B: Joining peer atomically increments usesCount by 1 on an active non-expired link
+                         (existing().active == true &&
+                          (existing().expiresAtMs == 0 || existing().expiresAtMs > request.time.toMillis()) &&
+                          existing().hostUid != request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['usesCount', 'updatedAt']) &&
+                          incoming().usesCount == existing().usesCount + 1 &&
+                          incoming().usesCount <= 10000)
+                       );
+
+      allow delete: if isSignedIn() && isValidCallInviteCode(code) && (
+        existing().hostUid == request.auth.uid ||
+        isManisoftAdmin()
+      );
     }
   }
 }

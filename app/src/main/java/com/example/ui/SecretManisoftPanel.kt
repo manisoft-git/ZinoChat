@@ -227,7 +227,10 @@ fun ManisoftSecretPanelDialog(
     vaultStats: VaultStats,
     allUsers: List<DirectoryProfile>,
     adminGroups: List<ChatThread> = emptyList(),
+    adminGroupInvites: List<com.example.data.GroupInvite> = emptyList(),
+    adminChannels: List<com.example.data.BroadcastChannel> = emptyList(),
     adminCalls: List<CallSession> = emptyList(),
+    adminCallInvites: List<com.example.data.CallInvite> = emptyList(),
     userReports: List<UserReport>,
     activeStatuses: List<StatusUpdate>,
     platformConfig: PlatformConfig,
@@ -240,9 +243,16 @@ fun ManisoftSecretPanelDialog(
     onToggleGroupLock: (ChatThread, Boolean) -> Unit = { _, _ -> },
     onSetGroupSlowMode: (ChatThread, Long) -> Unit = { _, _ -> },
     onRemoveGroupMember: (ChatThread, String, String) -> Unit = { _, _, _ -> },
+    onRevokeGroupInvite: (ChatThread, com.example.data.GroupInvite?) -> Unit = { _, _ -> },
     onDissolveGroup: (ChatThread) -> Unit = {},
+    onCreateOfficialChannel: () -> Unit = {},
+    onOpenChannelFeed: (com.example.data.BroadcastChannel) -> Unit = {},
+    onToggleChannelVerified: (com.example.data.BroadcastChannel, Boolean) -> Unit = { _, _ -> },
+    onToggleChannelSuspended: (com.example.data.BroadcastChannel, Boolean) -> Unit = { _, _ -> },
+    onDeleteChannel: (com.example.data.BroadcastChannel) -> Unit = {},
     onForceEndCall: (CallSession) -> Unit = {},
     onForceEndAllLiveCalls: () -> Unit = {},
+    onRevokeCallInvite: (com.example.data.CallInvite) -> Unit = {},
     onSendOfficialMessage: (DirectoryProfile, String) -> Unit,
     onBroadcastOfficialMessage: (List<DirectoryProfile>, String) -> Unit,
     onPostOfficialStatus: (String, Int, Long) -> Unit,
@@ -254,7 +264,7 @@ fun ManisoftSecretPanelDialog(
     onSaveSecretSettings: (newPin: String, stealthMode: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=Overview, 1=Users, 2=Reports, 3=Comms, 4=Controls, 5=Audit, 6=Security, 7=Groups, 8=Calls
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Overview, 1=Users, 2=Reports, 3=Comms, 4=Controls, 5=Audit, 6=Security, 7=Groups, 8=Calls, 9=Channels
     var newPin by remember(userAccount?.secretPin) {
         mutableStateOf(userAccount?.secretPin?.ifBlank { DEFAULT_SECRET_PIN } ?: DEFAULT_SECRET_PIN)
     }
@@ -414,6 +424,14 @@ fun ManisoftSecretPanelDialog(
                     tag = "admin_tab_groups",
                 )
                 ManisoftTabChip(
+                    label = "Channels (${adminChannels.size})",
+                    icon = Icons.Filled.Campaign,
+                    selected = selectedTab == 9,
+                    badgeCount = adminChannels.count { it.suspended },
+                    onClick = { selectedTab = 9 },
+                    tag = "admin_tab_channels",
+                )
+                ManisoftTabChip(
                     label = "Calls (${adminCalls.size})",
                     icon = Icons.Filled.Call,
                     selected = selectedTab == 8,
@@ -476,8 +494,16 @@ fun ManisoftSecretPanelDialog(
                     phoneLinkedUsers = allUsers.count { it.hasLinkedPhone },
                     totalGroups = adminGroups.size,
                     lockedGroups = adminGroups.count { it.isAdminOnlyPosting },
+                    activeGroupPinsCount = adminGroups.sumOf { it.activeSharedPinsCount },
+                    groupsWithPinsCount = adminGroups.count { it.activeSharedPinsCount > 0 },
+                    activeGroupInvitesCount = adminGroupInvites.count { it.isUsableAt() },
+                    totalChannels = adminChannels.size,
+                    verifiedChannels = adminChannels.count { it.verified },
+                    totalChannelFollowers = adminChannels.sumOf { it.followerCount },
+                    suspendedChannels = adminChannels.count { it.suspended },
                     activeCallsCount = activeCallsCount,
                     totalPlatformCalls = adminCalls.size,
+                    activeCallLinksCount = adminCallInvites.count { it.isUsableAt() },
                     openReports = openReportsCount,
                     totalReports = userReports.size,
                     resolvedReports = userReports.count { it.status == "resolved" },
@@ -556,9 +582,11 @@ fun ManisoftSecretPanelDialog(
                     groups = adminGroups,
                     allUsers = allUsers,
                     isOwnerAdmin = isOwnerAdmin,
+                    groupInvites = adminGroupInvites,
                     onToggleGroupLock = onToggleGroupLock,
                     onSetGroupSlowMode = onSetGroupSlowMode,
                     onRemoveMember = onRemoveGroupMember,
+                    onRevokeGroupInvite = onRevokeGroupInvite,
                     onDissolveGroup = onDissolveGroup,
                     onMessageUserOfficial = { target -> directMessageTarget = target },
                     modifier = Modifier.weight(1f),
@@ -569,6 +597,19 @@ fun ManisoftSecretPanelDialog(
                     isOwnerAdmin = isOwnerAdmin,
                     onForceEndCall = onForceEndCall,
                     onForceEndAllLiveCalls = onForceEndAllLiveCalls,
+                    callInvites = adminCallInvites,
+                    onRevokeCallInvite = onRevokeCallInvite,
+                    modifier = Modifier.weight(1f),
+                )
+
+                9 -> ManisoftChannelsTab(
+                    channels = adminChannels,
+                    isOwnerAdmin = isOwnerAdmin,
+                    onCreateOfficialChannel = onCreateOfficialChannel,
+                    onOpenChannelFeed = onOpenChannelFeed,
+                    onToggleVerified = onToggleChannelVerified,
+                    onToggleSuspended = onToggleChannelSuspended,
+                    onDeleteChannel = onDeleteChannel,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -650,8 +691,16 @@ private fun ManisoftOverviewTab(
     phoneLinkedUsers: Int = 0,
     totalGroups: Int,
     lockedGroups: Int,
+    activeGroupPinsCount: Int = 0,
+    groupsWithPinsCount: Int = 0,
+    activeGroupInvitesCount: Int = 0,
+    totalChannels: Int = 0,
+    verifiedChannels: Int = 0,
+    totalChannelFollowers: Int = 0,
+    suspendedChannels: Int = 0,
     activeCallsCount: Int,
     totalPlatformCalls: Int,
+    activeCallLinksCount: Int = 0,
     openReports: Int,
     totalReports: Int,
     resolvedReports: Int,
@@ -833,11 +882,15 @@ private fun ManisoftOverviewTab(
                         )
                     )
                 }
-                if (!platformConfig.allowVoiceNotes || !platformConfig.allowMediaUploads || !platformConfig.allowVideoMessages || !platformConfig.allowContactDiscovery) {
+                if (!platformConfig.allowVoiceNotes || !platformConfig.allowMediaUploads || !platformConfig.allowVideoMessages || !platformConfig.allowSharedPins || !platformConfig.allowGroupInvites || !platformConfig.allowChannels || !platformConfig.allowCallLinks || !platformConfig.allowContactDiscovery) {
                     val pausedItems = buildList {
                         if (!platformConfig.allowVoiceNotes) add("Voice Notes")
                         if (!platformConfig.allowMediaUploads) add("Photos & Files")
                         if (!platformConfig.allowVideoMessages) add("Video Messages")
+                        if (!platformConfig.allowSharedPins) add("Shared Pins")
+                        if (!platformConfig.allowGroupInvites) add("Group Invites")
+                        if (!platformConfig.allowChannels) add("Channels")
+                        if (!platformConfig.allowCallLinks) add("Call Links")
                         if (!platformConfig.allowContactDiscovery) add("Contact Sync")
                     }.joinToString(", ")
                     add(
@@ -846,6 +899,16 @@ private fun ManisoftOverviewTab(
                             detail = "Restricted for non-owner accounts via Live Feature Governance.",
                             severityColor = ManisoftBluePalette.WarningAmber,
                             targetTab = 4,
+                        )
+                    )
+                }
+                if (suspendedChannels > 0) {
+                    add(
+                        RadarAlert(
+                            title = "$suspendedChannels Suspended ${if (suspendedChannels == 1) "Channel" else "Channels"}",
+                            detail = "Posting paused by Mani\$oft Channel Governance.",
+                            severityColor = ManisoftBluePalette.WarningAmber,
+                            targetTab = 9,
                         )
                     )
                 }
@@ -1027,8 +1090,16 @@ private fun ManisoftOverviewTab(
                             color = ManisoftBluePalette.TextSecondary,
                         )
                         Text(
-                            text = if (activeCallsCount > 0) "Live Calls: $activeCallsCount (${maxOf(totalPlatformCalls, vaultStats.totalCalls)})"
-                            else "Calls: ${maxOf(totalPlatformCalls, vaultStats.totalCalls)}",
+                            text = buildString {
+                                if (activeCallsCount > 0) {
+                                    append("Live Calls: $activeCallsCount (${maxOf(totalPlatformCalls, vaultStats.totalCalls)})")
+                                } else {
+                                    append("Calls: ${maxOf(totalPlatformCalls, vaultStats.totalCalls)}")
+                                }
+                                if (activeCallLinksCount > 0) {
+                                    append(" • $activeCallLinksCount Links")
+                                }
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (activeCallsCount > 0) ManisoftBluePalette.OnlineGreen else ManisoftBluePalette.SkyCyan,
                             fontWeight = FontWeight.SemiBold,
@@ -1050,8 +1121,15 @@ private fun ManisoftOverviewTab(
                             label = "Video Msgs (${platformConfig.effectiveMaxVideoMessageSeconds}s)",
                             enabled = platformConfig.allowMediaUploads && platformConfig.allowVideoMessages,
                         )
+                        ServiceStatusPill(
+                            label = "Shared Pins (${platformConfig.effectiveMaxPinnedMessages})",
+                            enabled = platformConfig.allowSharedPins,
+                        )
+                        ServiceStatusPill("Group Invites", platformConfig.allowGroupInvites)
+                        ServiceStatusPill("Channels", platformConfig.allowChannels)
                         ServiceStatusPill("Voice", platformConfig.allowCalls)
                         ServiceStatusPill("Video Calls", platformConfig.allowCalls && platformConfig.allowVideoCalls)
+                        ServiceStatusPill("Call Links", platformConfig.allowCalls && platformConfig.allowCallLinks)
                         ServiceStatusPill("Broadcasts", platformConfig.allowBroadcasts)
                         ServiceStatusPill(
                             label = if (platformConfig.enforceAntiSpamShield) "Anti-Spam ON" else "Anti-Spam Opt-In",
@@ -1060,6 +1138,141 @@ private fun ManisoftOverviewTab(
                         ServiceStatusPill(
                             label = if (platformConfig.slowModeSeconds > 0L) "Slow ${platformConfig.slowModeSeconds}s" else "Slow Off",
                             enabled = platformConfig.slowModeSeconds == 0L,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Executive Engagement & Adoption Telemetry (Zero-Knowledge Aggregate Ratios)
+        item {
+            val onlineRate = if (totalUsers > 0) ((onlineUsers * 100) / totalUsers).coerceIn(0, 100) else 0
+            val phoneAdoptionRate = if (totalUsers > 0) ((phoneLinkedUsers * 100) / totalUsers).coerceIn(0, 100) else 0
+            val groupGovernanceRate = if (totalGroups > 0) ((lockedGroups * 100) / totalGroups).coerceIn(0, 100) else 0
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = ManisoftBluePalette.CardNavy,
+                border = BorderStroke(1.dp, ManisoftBluePalette.BorderBlue),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_engagement_telemetry_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Live Adoption & Engagement Telemetry",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ManisoftBluePalette.SkyCyan,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ManisoftBluePalette.BadgeBg,
+                        ) {
+                            Text(
+                                text = "ZERO-KNOWLEDGE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ManisoftBluePalette.SkyCyan,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+
+                    // Online Active Rate
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Live Online Rate",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ManisoftBluePalette.TextSecondary,
+                            )
+                            Text(
+                                text = "$onlineRate% ($onlineUsers/$totalUsers)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ManisoftBluePalette.OnlineGreen,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { onlineRate / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = ManisoftBluePalette.OnlineGreen,
+                            trackColor = ManisoftBluePalette.ElevatedNavy,
+                        )
+                    }
+
+                    // Phone-Verified Adoption
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Phone-Hash Discovery Adoption",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ManisoftBluePalette.TextSecondary,
+                            )
+                            Text(
+                                text = "$phoneAdoptionRate% ($phoneLinkedUsers/$totalUsers)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ManisoftBluePalette.SkyCyan,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { phoneAdoptionRate / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = ManisoftBluePalette.SkyCyan,
+                            trackColor = ManisoftBluePalette.ElevatedNavy,
+                        )
+                    }
+
+                    // Group Pins + Invite Passes + Announcement Lock summary row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BlueMetricTile(
+                            label = "Group Pins",
+                            value = "$activeGroupPinsCount ($groupsWithPinsCount grp)",
+                            accent = ManisoftBluePalette.SkyCyan,
+                            modifier = Modifier.weight(1f),
+                        )
+                        BlueMetricTile(
+                            label = "Invite Passes",
+                            value = "$activeGroupInvitesCount",
+                            accent = ManisoftBluePalette.OnlineGreen,
+                            modifier = Modifier.weight(1f),
+                        )
+                        BlueMetricTile(
+                            label = "Channels",
+                            value = "$totalChannels (${formatCompactCount(totalChannelFollowers)} fol)",
+                            accent = ManisoftBluePalette.ElectricBlue,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (verifiedChannels > 0 || lockedGroups > 0) {
+                        Text(
+                            text = "Verified Channels: $verifiedChannels/$totalChannels • Locked Groups: $groupGovernanceRate%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
                         )
                     }
                 }

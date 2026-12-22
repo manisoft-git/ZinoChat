@@ -21,6 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.People
@@ -54,6 +56,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ChatThread
 import com.example.data.DirectoryProfile
+import com.example.data.GroupInvite
+import com.example.data.formatGroupInviteCode
 
 private val AdminGroupSlowModes = listOf(0L to "Off", 5L to "5s", 15L to "15s", 30L to "30s", 60L to "60s")
 
@@ -66,37 +70,51 @@ fun ManisoftGroupsTab(
     groups: List<ChatThread>,
     allUsers: List<DirectoryProfile>,
     isOwnerAdmin: Boolean,
+    groupInvites: List<GroupInvite> = emptyList(),
     onToggleGroupLock: (ChatThread, Boolean) -> Unit,
     onSetGroupSlowMode: (ChatThread, Long) -> Unit,
     onRemoveMember: (ChatThread, String, String) -> Unit,
+    onRevokeGroupInvite: (ChatThread, GroupInvite?) -> Unit = { _, _ -> },
     onDissolveGroup: (ChatThread) -> Unit,
     onMessageUserOfficial: (DirectoryProfile) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    var filterMode by remember { mutableStateOf("all") } // all, locked, slow
+    var filterMode by remember { mutableStateOf("all") } // all, locked, slow, invite
     var inspectGroup by remember { mutableStateOf<ChatThread?>(null) }
     var dissolveConfirmGroup by remember { mutableStateOf<ChatThread?>(null) }
 
     val usersByUid = remember(allUsers) { allUsers.associateBy { it.userId } }
-    val filteredGroups = remember(groups, searchQuery, filterMode) {
+    val activeInviteByChatId = remember(groupInvites) {
+        groupInvites
+            .filter { it.isUsableAt() }
+            .groupBy { it.chatId }
+            .mapValues { (_, list) -> list.maxByOrNull { it.createdAtMs } }
+    }
+    val filteredGroups = remember(groups, searchQuery, filterMode, activeInviteByChatId) {
         val q = searchQuery.trim()
         groups.filter { g ->
+            val hasInvite = !g.inviteCode.isNullOrBlank() || activeInviteByChatId[g.id] != null
             val matchesFilter = when (filterMode) {
                 "locked" -> g.isAdminOnlyPosting
                 "slow" -> g.effectiveGroupSlowModeSeconds > 0L
+                "invite" -> hasInvite
                 else -> true
             }
             val title = g.groupName?.ifBlank { g.peerName } ?: g.peerName
             val matchesQuery = q.isEmpty() ||
                 title.contains(q, ignoreCase = true) ||
-                g.groupDescription.orEmpty().contains(q, ignoreCase = true)
+                g.groupDescription.orEmpty().contains(q, ignoreCase = true) ||
+                g.inviteCode.orEmpty().contains(q, ignoreCase = true)
             matchesFilter && matchesQuery
         }
     }
 
     val lockedCount = remember(groups) { groups.count { it.isAdminOnlyPosting } }
     val slowCount = remember(groups) { groups.count { it.effectiveGroupSlowModeSeconds > 0L } }
+    val withInviteCount = remember(groups, activeInviteByChatId) {
+        groups.count { !it.inviteCode.isNullOrBlank() || activeInviteByChatId[it.id] != null }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -177,6 +195,7 @@ fun ManisoftGroupsTab(
                     Triple("all", "All (${groups.size})", ManisoftBluePalette.RoyalBlue),
                     Triple("locked", "Locked ($lockedCount)", ManisoftBluePalette.WarningAmber),
                     Triple("slow", "Slow-Mode ($slowCount)", ManisoftBluePalette.SkyCyan),
+                    Triple("invite", "With Invite ($withInviteCount)", ManisoftBluePalette.OnlineGreen),
                 ).forEach { (key, label, accent) ->
                     val selected = filterMode == key
                     Surface(
@@ -293,6 +312,66 @@ fun ManisoftGroupsTab(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+
+                        val activePass = activeInviteByChatId[group.id]
+                        val inviteCodeStr = activePass?.code?.ifBlank { group.inviteCode } ?: group.inviteCode.orEmpty()
+                        if (inviteCodeStr.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ManisoftBluePalette.ElevatedNavy,
+                                border = BorderStroke(1.dp, ManisoftBluePalette.OnlineGreen.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_group_invite_badge_${group.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Key,
+                                        contentDescription = null,
+                                        tint = ManisoftBluePalette.OnlineGreen,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Invite Pass: ${formatGroupInviteCode(inviteCodeStr)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = ManisoftBluePalette.TextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = activePass?.let { inv ->
+                                                "${formatInviteSeatUsage(inv.usesCount, inv.maxUses)} • ${formatInviteExpiryShort(inv.expiresAtMs)}"
+                                            } ?: "Active group invite pass",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ManisoftBluePalette.TextSecondary,
+                                        )
+                                    }
+                                    if (isOwnerAdmin) {
+                                        TextButton(
+                                            onClick = { onRevokeGroupInvite(group, activePass) },
+                                            modifier = Modifier.testTag("admin_group_revoke_invite_${group.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.LinkOff,
+                                                contentDescription = null,
+                                                tint = ManisoftBluePalette.AlertCrimson,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = "Revoke",
+                                                color = ManisoftBluePalette.AlertCrimson,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // Quick Slow-Mode Row

@@ -1577,6 +1577,7 @@ fun ManisoftPlatformControlsTab(
     var maxVideoStorySeconds by remember(config.maxVideoStorySeconds) { mutableStateOf(config.effectiveMaxVideoStorySeconds) }
     var allowCalls by remember(config.allowCalls) { mutableStateOf(config.allowCalls) }
     var allowVideoCalls by remember(config.allowVideoCalls) { mutableStateOf(config.allowVideoCalls) }
+    var allowCallLinks by remember(config.allowCallLinks) { mutableStateOf(config.allowCallLinks) }
     var maxCallMinutes by remember(config.maxCallMinutes) { mutableStateOf(config.maxCallMinutes) }
     var allowBurnMessages by remember(config.allowBurnMessages) { mutableStateOf(config.allowBurnMessages) }
     var allowBroadcasts by remember(config.allowBroadcasts) { mutableStateOf(config.allowBroadcasts) }
@@ -1584,6 +1585,10 @@ fun ManisoftPlatformControlsTab(
     var allowMediaUploads by remember(config.allowMediaUploads) { mutableStateOf(config.allowMediaUploads) }
     var allowVideoMessages by remember(config.allowVideoMessages) { mutableStateOf(config.allowVideoMessages) }
     var maxVideoMessageSeconds by remember(config.maxVideoMessageSeconds) { mutableStateOf(config.effectiveMaxVideoMessageSeconds) }
+    var allowSharedPins by remember(config.allowSharedPins) { mutableStateOf(config.allowSharedPins) }
+    var maxPinnedMessagesPerChat by remember(config.maxPinnedMessagesPerChat) { mutableStateOf(config.effectiveMaxPinnedMessages.toLong()) }
+    var allowGroupInvites by remember(config.allowGroupInvites) { mutableStateOf(config.allowGroupInvites) }
+    var allowChannels by remember(config.allowChannels) { mutableStateOf(config.allowChannels) }
     var allowContactDiscovery by remember(config.allowContactDiscovery) { mutableStateOf(config.allowContactDiscovery) }
     var enforceAntiSpamShield by remember(config.enforceAntiSpamShield) { mutableStateOf(config.enforceAntiSpamShield) }
     var maintenanceMode by remember(config.maintenanceMode) { mutableStateOf(config.maintenanceMode) }
@@ -1597,6 +1602,7 @@ fun ManisoftPlatformControlsTab(
         nextMaxVideoStorySeconds: Long = maxVideoStorySeconds,
         nextCalls: Boolean = allowCalls,
         nextVideoCalls: Boolean = allowVideoCalls,
+        nextCallLinks: Boolean = allowCallLinks,
         nextMaxCallMinutes: Long = maxCallMinutes,
         nextBurn: Boolean = allowBurnMessages,
         nextBroadcasts: Boolean = allowBroadcasts,
@@ -1604,6 +1610,10 @@ fun ManisoftPlatformControlsTab(
         nextMediaUploads: Boolean = allowMediaUploads,
         nextVideoMessages: Boolean = allowVideoMessages,
         nextMaxVideoMessageSeconds: Long = maxVideoMessageSeconds,
+        nextSharedPins: Boolean = allowSharedPins,
+        nextMaxPinnedMessages: Long = maxPinnedMessagesPerChat,
+        nextGroupInvites: Boolean = allowGroupInvites,
+        nextChannels: Boolean = allowChannels,
         nextContactDiscovery: Boolean = allowContactDiscovery,
         nextAntiSpamShield: Boolean = enforceAntiSpamShield,
         nextMaintenance: Boolean = maintenanceMode,
@@ -1618,6 +1628,7 @@ fun ManisoftPlatformControlsTab(
                 maxVideoStorySeconds = nextMaxVideoStorySeconds,
                 allowCalls = nextCalls,
                 allowVideoCalls = nextVideoCalls,
+                allowCallLinks = nextCallLinks,
                 maxCallMinutes = nextMaxCallMinutes,
                 allowBurnMessages = nextBurn,
                 allowBroadcasts = nextBroadcasts,
@@ -1625,6 +1636,10 @@ fun ManisoftPlatformControlsTab(
                 allowMediaUploads = nextMediaUploads,
                 allowVideoMessages = nextVideoMessages,
                 maxVideoMessageSeconds = nextMaxVideoMessageSeconds,
+                allowSharedPins = nextSharedPins,
+                maxPinnedMessagesPerChat = nextMaxPinnedMessages,
+                allowGroupInvites = nextGroupInvites,
+                allowChannels = nextChannels,
                 allowContactDiscovery = nextContactDiscovery,
                 enforceAntiSpamShield = nextAntiSpamShield,
                 maintenanceMode = nextMaintenance,
@@ -1678,6 +1693,7 @@ fun ManisoftPlatformControlsTab(
                                 maxVideoStorySeconds = 30L
                                 allowCalls = true
                                 allowVideoCalls = true
+                                allowCallLinks = true
                                 maxCallMinutes = 0L
                                 allowBurnMessages = true
                                 allowBroadcasts = true
@@ -1685,6 +1701,10 @@ fun ManisoftPlatformControlsTab(
                                 allowMediaUploads = true
                                 allowVideoMessages = true
                                 maxVideoMessageSeconds = 30L
+                                allowSharedPins = true
+                                maxPinnedMessagesPerChat = 3L
+                                allowGroupInvites = true
+                                allowChannels = true
                                 allowContactDiscovery = true
                                 enforceAntiSpamShield = false
                                 maintenanceMode = false
@@ -1697,6 +1717,7 @@ fun ManisoftPlatformControlsTab(
                                     nextMaxVideoStorySeconds = 30L,
                                     nextCalls = true,
                                     nextVideoCalls = true,
+                                    nextCallLinks = true,
                                     nextMaxCallMinutes = 0L,
                                     nextBurn = true,
                                     nextBroadcasts = true,
@@ -1704,6 +1725,10 @@ fun ManisoftPlatformControlsTab(
                                     nextMediaUploads = true,
                                     nextVideoMessages = true,
                                     nextMaxVideoMessageSeconds = 30L,
+                                    nextSharedPins = true,
+                                    nextMaxPinnedMessages = 3L,
+                                    nextGroupInvites = true,
+                                    nextChannels = true,
                                     nextContactDiscovery = true,
                                     nextAntiSpamShield = false,
                                     nextMaintenance = false,
@@ -2066,6 +2091,16 @@ fun ManisoftPlatformControlsTab(
                             pushConfig(nextVideoCalls = it)
                         },
                     )
+                    AdminFeatureToggleRow(
+                        title = "Shareable Call Links",
+                        subtitle = "Allow minting & joining expiring zero-enumeration CALL-XXXX-XXXX links",
+                        checked = allowCallLinks,
+                        enabled = isOwnerAdmin && allowCalls,
+                        onCheckedChange = {
+                            allowCallLinks = it
+                            pushConfig(nextCallLinks = it)
+                        },
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "Max Call Duration Safety Cap",
@@ -2175,6 +2210,77 @@ fun ManisoftPlatformControlsTab(
                             }
                         }
                     }
+                    AdminFeatureToggleRow(
+                        title = "Shared E2EE Pinned Messages",
+                        subtitle = "Allow syncing encrypted pinned messages across all chat participants",
+                        checked = allowSharedPins,
+                        enabled = isOwnerAdmin,
+                        tag = "admin_toggle_shared_pins",
+                        onCheckedChange = {
+                            allowSharedPins = it
+                            pushConfig(nextSharedPins = it)
+                        },
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Max Shared Pins Per Chat",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ManisoftBluePalette.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Controls how many synced E2EE pins can stay active in a single chat header.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManisoftBluePalette.TextSecondary,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(1L to "1 Pin", 3L to "3 Pins", 5L to "5 Pins").forEach { (cap, label) ->
+                                FilterChip(
+                                    selected = maxPinnedMessagesPerChat == cap,
+                                    enabled = isOwnerAdmin && allowSharedPins,
+                                    onClick = {
+                                        maxPinnedMessagesPerChat = cap
+                                        pushConfig(nextMaxPinnedMessages = cap)
+                                    },
+                                    label = { Text(label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = ManisoftBluePalette.SkyCyan,
+                                        selectedLabelColor = Color.Black,
+                                        containerColor = ManisoftBluePalette.ElevatedNavy,
+                                        labelColor = ManisoftBluePalette.TextSecondary,
+                                    ),
+                                    modifier = Modifier.testTag("admin_max_shared_pins_$cap"),
+                                )
+                            }
+                        }
+                    }
+                    AdminFeatureToggleRow(
+                        title = "Smart Group Invite Passes",
+                        subtitle = "Allow group admins to mint expiring, seat-capped invite passes & users to join by code",
+                        checked = allowGroupInvites,
+                        enabled = isOwnerAdmin,
+                        tag = "admin_toggle_group_invites",
+                        onCheckedChange = {
+                            allowGroupInvites = it
+                            pushConfig(nextGroupInvites = it)
+                        },
+                    )
+                    AdminFeatureToggleRow(
+                        title = "Broadcast Channels",
+                        subtitle = "Allow creating, following, and posting to privacy-first verified broadcast channels",
+                        checked = allowChannels,
+                        enabled = isOwnerAdmin,
+                        tag = "admin_toggle_channels",
+                        onCheckedChange = {
+                            allowChannels = it
+                            pushConfig(nextChannels = it)
+                        },
+                    )
                     AdminFeatureToggleRow(
                         title = "Phonebook Contact Discovery",
                         subtitle = "Allow SHA-256 device contact sync for Public & Private account matching",
